@@ -136,6 +136,9 @@ class ModelKitController {
           },
           if (model.contextWindowSize != null)
             'contextWindowSize': model.contextWindowSize,
+          // contextWindowSize 非空时 maxOutputTokens 一定有值（未设置则取同值）。
+          if (model.effectiveMaxOutputTokens != null)
+            'maxOutputTokens': model.effectiveMaxOutputTokens,
           'isRemote': model.isRemote,
           'isCustom': model.isCustom,
           // 互斥的来源分类：local / platform / custom / app。
@@ -541,6 +544,7 @@ class ModelKitController {
           baseUrl: _optionalString(body, 'baseUrl'),
           apiKey: _optionalString(body, 'apiKey'),
           contextSize: _optionalInt(body, 'contextWindowSize'),
+          maxOutputTokens: _optionalInt(body, 'maxOutputTokens'),
           isDisabled: existing?.isDisabled ?? false,
           appBundleId: callerBundleId,
           appName: _nonEmptyOr(
@@ -657,6 +661,8 @@ class ModelKitController {
           apiKey: newKey.isNotEmpty ? newKey : existing.apiKey,
           contextSize:
               _optionalInt(body, 'contextWindowSize') ?? existing.contextSize,
+          maxOutputTokens:
+              _optionalInt(body, 'maxOutputTokens') ?? existing.maxOutputTokens,
           isDisabled: existing.isDisabled,
           appBundleId: existing.appBundleId,
           appName: _nonEmptyOr(

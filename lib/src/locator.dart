@@ -100,6 +100,47 @@ enum LlmModelSource {
   }
 }
 
+/// Whether a model with the given [task] (or, when absent, legacy [type]) is a
+/// chat model, i.e. the only kind that generates text and therefore reports
+/// `maxOutputTokens`.
+///
+/// Mirrors the task resolution of the ModelKit controller: a known `task` name
+/// wins, otherwise the legacy `type` string is inferred (`embedding`, speech /
+/// audio and decision types are not chat; `text` / `image` / `vision` are).
+bool _isChatTask(String? task, String type) {
+  final taskName = task?.trim().toLowerCase();
+  if (taskName != null &&
+      const {'chat', 'embedding', 'asr', 'tts', 'decision'}.contains(taskName)) {
+    return taskName == 'chat';
+  }
+  final normalized = type.trim().toLowerCase();
+  if (normalized.isEmpty) return false;
+  switch (normalized) {
+    case 'chat':
+      return true;
+    case 'decision':
+    case 'llm_decision':
+    case 'systemone':
+    case 'embedding':
+    case 'asr':
+    case 'audiotexttotext':
+    case 'speechtotext':
+    case 'tts':
+    case 'texttospeech':
+      return false;
+  }
+  if (normalized.contains('embedding') ||
+      normalized.contains('speech') ||
+      normalized.contains('tts') ||
+      normalized.contains('asr') ||
+      normalized.contains('audio')) {
+    return false;
+  }
+  return normalized.contains('vision') ||
+      normalized.contains('image') ||
+      normalized.contains('text');
+}
+
 /// LLM model information
 class LlmModelInfo {
   final String id;
@@ -123,6 +164,24 @@ class LlmModelInfo {
   /// not assume it carries the new task name. New code should consume [task].
   final String type;
   final int? contextWindowSize;
+
+  /// Maximum number of tokens the model can generate in one response. Exposed
+  /// as `maxOutputTokens`; null when the locator does not know it.
+  ///
+  /// Public APIs should expose [effectiveMaxOutputTokens] instead, which falls
+  /// back to [contextWindowSize] and is never reported for non-chat models.
+  final int? maxOutputTokens;
+
+  /// The `maxOutputTokens` value exposed to API clients.
+  ///
+  /// Only chat models generate text, so embedding / asr / tts / decision models
+  /// never report it (null, omitted from JSON) even if a value is stored. For
+  /// chat models it is the model's own value, or [contextWindowSize] when it is
+  /// not set; null only when the context window is unknown as well.
+  int? get effectiveMaxOutputTokens {
+    if (!_isChatTask(task, type)) return null;
+    return maxOutputTokens ?? contextWindowSize;
+  }
 
   /// Remote model's own base URL. Null means using the local service URL.
   final String? baseUrl;
@@ -202,6 +261,7 @@ class LlmModelInfo {
     required this.repoId,
     required this.type,
     this.contextWindowSize,
+    this.maxOutputTokens,
     this.baseUrl,
     this.apiKey,
     this.isCustom = false,
@@ -249,6 +309,8 @@ class LlmModelInfo {
     'repoId': repoId,
     'type': type,
     if (contextWindowSize != null) 'contextWindowSize': contextWindowSize,
+    if (effectiveMaxOutputTokens != null)
+      'maxOutputTokens': effectiveMaxOutputTokens,
     if (baseUrl != null) 'baseUrl': baseUrl,
     if (apiKey != null) 'apiKey': apiKey,
     if (isCustom) 'isCustom': true,
@@ -372,6 +434,25 @@ class AppModelData {
   final String? baseUrl;
   final String? apiKey;
   final int? contextSize;
+
+  /// Maximum number of tokens the model can generate in one response. Exposed
+  /// as `maxOutputTokens`; null when the app did not set it.
+  ///
+  /// The stored value is kept as registered (so a later partial update of
+  /// [contextSize] does not leave a stale copy behind); API output uses
+  /// [effectiveMaxOutputTokens].
+  final int? maxOutputTokens;
+
+  /// The `maxOutputTokens` value exposed to API clients.
+  ///
+  /// Only chat models generate text, so non-chat app models never report it
+  /// (null, omitted from JSON) even if the app registered a value. For chat
+  /// models it is the registered value, or [contextSize] when it is not set;
+  /// null only when the context size is unknown as well.
+  int? get effectiveMaxOutputTokens {
+    if (task.trim().toLowerCase() != 'chat') return null;
+    return maxOutputTokens ?? contextSize;
+  }
   final bool isDisabled;
   final String appBundleId;
   final String appName;
@@ -391,6 +472,7 @@ class AppModelData {
     this.baseUrl,
     this.apiKey,
     this.contextSize,
+    this.maxOutputTokens,
     this.isDisabled = false,
     required this.appBundleId,
     this.appName = '',
@@ -413,6 +495,8 @@ class AppModelData {
     if (baseUrl != null) 'baseUrl': baseUrl,
     'hasApiKey': (apiKey ?? '').isNotEmpty,
     if (contextSize != null) 'contextWindowSize': contextSize,
+    if (effectiveMaxOutputTokens != null)
+      'maxOutputTokens': effectiveMaxOutputTokens,
     'isDisabled': isDisabled,
     'appBundleId': appBundleId,
     'appName': appName,

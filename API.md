@@ -2414,6 +2414,7 @@ kernel default LLM configuration.
 | `output` | `string[]` | Yes | Output modalities, such as `text`, `audio`, or `decisions` (decision models). |
 | `capabilities` | `ModelCapabilities` | Yes | Capability flags. |
 | `contextWindowSize` | `number` | No | Context window size when provided by the backing model metadata. |
+| `maxOutputTokens` | `number` | No | Maximum number of tokens a chat model can generate in a single response (for platform models, the platform's `maxTokens`). **Only chat models report it**: embedding, asr, tts and decision models do not generate text, so the field is omitted for them. Local chat models report the smaller of their configured cap and a default derived from the current context window, which leaves room for the prompt (1/2 of `contextWindowSize` up to 8192, otherwise 1/4, or 1/2 for reasoning models, capped at 32768), so shrinking the context lowers it automatically. Platform, custom and app chat models report their own value; when it is not set but `contextWindowSize` is present they report the same number as `contextWindowSize`. Omitted when both are unknown. It is model metadata, not a per-request limit: the gateway does not inject or recompute `max_tokens`, requests are forwarded as sent. |
 | `isRemote` | `boolean` | Yes | Whether the model is served by a remote provider route. |
 | `isCustom` | `boolean` | Yes | Whether the model is custom/user-defined. |
 | `source` | `string` | Yes | Mutually exclusive origin of the model: `local`, `platform`, `custom`, or `app`. Clients should group and label models by this field instead of deriving a category from `isRemote` / `isCustom` / `isAppModel`. See [Model Source](#model-source). |
@@ -2561,6 +2562,7 @@ Response: `200 OK` (`ModelInfo[]`)
       "reasoning": true
     },
     "contextWindowSize": 8192,
+    "maxOutputTokens": 4096,
     "isRemote": false,
     "isCustom": false,
     "source": "local"
@@ -2932,6 +2934,7 @@ is rejected with `400` rather than silently ignored.
 | `baseUrl` | `string` | No | Model endpoint base URL. |
 | `apiKey` | `string` | No | API key for authenticating with the model endpoint. |
 | `contextWindowSize` | `number` | No | Context window size. |
+| `maxOutputTokens` | `number` | No | Maximum number of tokens the model can generate in a single response. Only reported for chat models (`task` `chat`, the default): for other tasks the value is accepted but never returned. Reported back as `maxOutputTokens` by `GET /modelkit/models` and `GET /modelkit/app-models`. When not provided but `contextWindowSize` is set, the reported value equals `contextWindowSize` (it follows later `contextWindowSize` updates); omitted when both are absent. A non-numeric value is rejected with `400`. |
 | `appBundleId` | `string` | No | Bundle ID of the registering app. Optional on write: it is taken from the Bearer token, and if provided it must match the token's bundle. It cannot be changed afterwards. |
 | `appName` | `string` | No | Display name of the registering app. Defaults to `appBundleId`. |
 
@@ -2985,6 +2988,7 @@ Response: `200 OK` (`AppModelData[]`)
     "baseUrl": "https://api.openai.com/v1",
     "hasApiKey": true,
     "contextWindowSize": 128000,
+    "maxOutputTokens": 16384,
     "isDisabled": false,
     "appBundleId": "com.example.myapp",
     "appName": "My Example App"
@@ -3054,7 +3058,8 @@ curl -X POST http://localhost:8888/modelkit/app-models \
     },
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "sk-...",
-    "contextWindowSize": 128000
+    "contextWindowSize": 128000,
+    "maxOutputTokens": 16384
   }'
 ```
 
@@ -3128,7 +3133,8 @@ curl -X PUT http://localhost:8888/modelkit/app-models/6f78dcce6717 \
   -d '{
     "name": "GPT-4o Updated",
     "description": "Updated description",
-    "contextWindowSize": 256000
+    "contextWindowSize": 256000,
+    "maxOutputTokens": 32768
   }'
 ```
 

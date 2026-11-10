@@ -414,6 +414,7 @@ void main() {
           repoId: 'repo',
           type: 'textGeneration',
           contextWindowSize: 8192,
+          maxOutputTokens: 4096,
         ),
         LlmModelInfo(
           id: 'bge-large-zh-v1.5-q8_0',
@@ -462,6 +463,7 @@ void main() {
           repoId: 'remote',
           type: 'text',
           contextWindowSize: 128000,
+          maxOutputTokens: 16384,
           baseUrl: 'https://example.test/v1',
           isCustom: true,
         ),
@@ -515,6 +517,7 @@ void main() {
       expect(qwen['description'], 'text model');
       expect(qwen['task'], 'chat');
       expect(qwen['contextWindowSize'], 8192);
+      expect(qwen['maxOutputTokens'], 4096);
       expect(qwen['isRemote'], isFalse);
       expect(qwen['isCustom'], isFalse);
       expect(qwen['source'], 'local');
@@ -525,10 +528,14 @@ void main() {
 
       final embedding = byId['bge-large-zh-v1.5-q8_0']!;
       expect(embedding['task'], 'embedding');
+      // 非 chat 模型不生成文本，即使有 contextWindowSize 也不返回 maxOutputTokens。
+      expect(embedding['contextWindowSize'], 4096);
+      expect(embedding.containsKey('maxOutputTokens'), isFalse);
 
       final remote = byId['remote-gpt']!;
       expect(remote['name'], 'gpt-4.1');
       expect(remote['alias'], 'gpt-4.1');
+      expect(remote['maxOutputTokens'], 16384);
       expect(remote['isRemote'], isTrue);
       expect(remote['isCustom'], isTrue);
       expect(remote['source'], 'custom');
@@ -538,6 +545,9 @@ void main() {
       expect(platform['isRemote'], isTrue);
       expect(platform['isCustom'], isFalse);
       expect(platform['source'], 'platform');
+      // chat 模型：有 contextWindowSize 而未设置 maxOutputTokens 时取同值。
+      expect(platform['contextWindowSize'], 64000);
+      expect(platform['maxOutputTokens'], 64000);
       expect(platform.containsKey('isAppModel'), isFalse);
       expect(platform.containsKey('appName'), isFalse);
     } finally {

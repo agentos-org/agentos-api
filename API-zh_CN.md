@@ -2356,6 +2356,7 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `output` | `string[]` | 是 | 输出模态，例如 `text`、`audio` 或 `decisions`（决策模型）。 |
 | `capabilities` | `ModelCapabilities` | 是 | 能力标记。 |
 | `contextWindowSize` | `number` | 否 | 底层模型 metadata 提供时返回上下文窗口大小。 |
+| `maxOutputTokens` | `number` | 否 | chat 模型单次响应可生成的最大 token 数（平台模型对应平台的 `maxTokens`）。**只有 chat 模型才会返回**：embedding、asr、tts、decision 模型不生成文本，不返回该字段。本地 chat 模型返回「配置上限」与「按当前上下文推算的默认值」中较小的一个；默认值会给输入留出空间（`contextWindowSize` ≤ 8192 时取 1/2，否则取 1/4，推理模型取 1/2，上限 32768），因此调小上下文会自动压低它。平台、自定义和应用的 chat 模型返回其自身的值；未设置但返回了 `contextWindowSize` 时，取与 `contextWindowSize` 相同的值；两者都未知时省略。它是模型元数据，不是单次请求的限制：网关不会注入或重新计算 `max_tokens`，请求按调用方给出的内容原样转发。 |
 | `isRemote` | `boolean` | 是 | 模型是否通过远程 provider route 提供。 |
 | `isCustom` | `boolean` | 是 | 模型是否为自定义/用户定义模型。 |
 | `source` | `string` | 是 | 模型来源，互斥取值：`local`、`platform`、`custom`、`app`。使用端应按该字段分组和展示，而不是用 `isRemote` / `isCustom` / `isAppModel` 自行推导分类。详见 [模型来源](#模型来源)。 |
@@ -2489,6 +2490,7 @@ ModelKit 的路径前缀用于选择任务。任务根路径会映射到默认�
       "reasoning": true
     },
     "contextWindowSize": 8192,
+    "maxOutputTokens": 4096,
     "isRemote": false,
     "isCustom": false,
     "source": "local"
@@ -2847,6 +2849,7 @@ token 用于向本地网关标识应用身份；`POST /appkit/register` 本身�
 | `baseUrl` | `string` | 否 | 模型端点 base URL。 |
 | `apiKey` | `string` | 否 | 模型端点的 API 密钥。 |
 | `contextWindowSize` | `number` | 否 | 上下文窗口大小。 |
+| `maxOutputTokens` | `number` | 否 | 单次响应可生成的最大 token 数。只对 chat 模型（`task` 为 `chat`，默认值）返回：其它任务可以传，但不会对外返回。会通过 `GET /modelkit/models` 和 `GET /modelkit/app-models` 以 `maxOutputTokens` 返回。未提供但设置了 `contextWindowSize` 时，返回值与 `contextWindowSize` 相同（之后更新 `contextWindowSize`，返回值也随之变化）；两者都没有时省略。值不是数字时返回 `400`。 |
 | `appBundleId` | `string` | 否 | 注册应用的 bundle ID。写入时可省略：取自 Bearer token；若提供则必须与 token 所属 bundle 一致，且注册后不可更改。 |
 | `appName` | `string` | 否 | 注册应用的显示名称，默认为 `appBundleId`。 |
 
@@ -2896,6 +2899,7 @@ decision 的注册请求做归一化，无论调用方传入什么：
     "baseUrl": "https://api.openai.com/v1",
     "hasApiKey": true,
     "contextWindowSize": 128000,
+    "maxOutputTokens": 16384,
     "isDisabled": false,
     "appBundleId": "com.example.myapp",
     "appName": "My Example App"
@@ -2953,7 +2957,8 @@ curl -X POST http://localhost:8888/modelkit/app-models \
     },
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "sk-...",
-    "contextWindowSize": 128000
+    "contextWindowSize": 128000,
+    "maxOutputTokens": 16384
   }'
 ```
 
@@ -3019,7 +3024,8 @@ curl -X PUT http://localhost:8888/modelkit/app-models/6f78dcce6717 \
   -d '{
     "name": "GPT-4o Updated",
     "description": "Updated description",
-    "contextWindowSize": 256000
+    "contextWindowSize": 256000,
+    "maxOutputTokens": 32768
   }'
 ```
 

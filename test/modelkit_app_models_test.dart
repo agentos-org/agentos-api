@@ -50,6 +50,7 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
           repoId: '',
           type: m.task,
           contextWindowSize: m.contextSize,
+          maxOutputTokens: m.maxOutputTokens,
           baseUrl: m.baseUrl,
           apiKey: m.apiKey,
           isAppModel: true,
@@ -119,6 +120,7 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
       baseUrl: m.baseUrl,
       apiKey: m.apiKey,
       contextSize: m.contextSize,
+      maxOutputTokens: m.maxOutputTokens,
       isDisabled: !m.isDisabled,
       appBundleId: m.appBundleId,
       appName: m.appName,
@@ -412,6 +414,7 @@ void main() {
         },
         {...decisionBody(), 'input': 'text'},
         {...decisionBody(), 'contextWindowSize': 'big'},
+        {...decisionBody(), 'maxOutputTokens': 'big'},
       ]) {
         final response = await register(token, body);
         expect(response.statusCode, 400, reason: '$body -> ${response.body}');
@@ -716,6 +719,133 @@ void main() {
       );
       expect(locator.byId(id)!.task, 'decision');
       expect(locator.byId(id)!.appBundleId, _bundleA);
+    });
+  });
+
+  group('maxOutputTokens', () {
+    test('注册时保存 maxOutputTokens，并在 /modelkit/models 与 /app-models 中对外输出', () async {
+      final token = await registerBundle(_bundleA);
+      final id = await registerOk(token, {
+        ...chatBody('with-max'),
+        'contextWindowSize': 32768,
+        'maxOutputTokens': 4096,
+      });
+
+      final stored = locator.byId(id)!;
+      expect(stored.contextSize, 32768);
+      expect(stored.maxOutputTokens, 4096);
+
+      final models =
+          _decode(await get(Uri.parse('$host/modelkit/models')))
+              as List<dynamic>;
+      final listed = models.cast<Map<String, dynamic>>().singleWhere(
+        (m) => m['id'] == id,
+      );
+      expect(listed['contextWindowSize'], 32768);
+      expect(listed['maxOutputTokens'], 4096);
+
+      final appModels =
+          _decode(await get(Uri.parse('$host/modelkit/app-models')))
+              as List<dynamic>;
+      final app = appModels.cast<Map<String, dynamic>>().singleWhere(
+        (m) => m['id'] == id,
+      );
+      expect(app['maxOutputTokens'], 4096);
+    });
+
+    test('既没有 contextWindowSize 也没有 maxOutputTokens 时不输出该字段', () async {
+      final token = await registerBundle(_bundleA);
+      final id = await registerOk(token, chatBody('without-max'));
+
+      expect(locator.byId(id)!.maxOutputTokens, isNull);
+
+      final models =
+          _decode(await get(Uri.parse('$host/modelkit/models')))
+              as List<dynamic>;
+      final listed = models.cast<Map<String, dynamic>>().singleWhere(
+        (m) => m['id'] == id,
+      );
+      expect(listed.containsKey('maxOutputTokens'), isFalse);
+    });
+
+    test('有 contextWindowSize 而未设置 maxOutputTokens 时对外取同值，且不落盘', () async {
+      final token = await registerBundle(_bundleA);
+      final id = await registerOk(token, {
+        ...chatBody('fallback-max'),
+        'contextWindowSize': 32768,
+      });
+
+      // 存储保持注册时的原样，回落只发生在对外输出层。
+      expect(locator.byId(id)!.maxOutputTokens, isNull);
+
+      Future<Map<String, dynamic>> listed(String path) async {
+        final items = _decode(await get(Uri.parse('$host$path'))) as List<dynamic>;
+        return items.cast<Map<String, dynamic>>().singleWhere(
+          (m) => m['id'] == id,
+        );
+      }
+
+      expect((await listed('/modelkit/models'))['maxOutputTokens'], 32768);
+      expect((await listed('/modelkit/app-models'))['maxOutputTokens'], 32768);
+
+      // 只更新 contextWindowSize：回落值跟着新的上下文走，不会残留旧值。
+      expect(
+        (await update(token, id, {'contextWindowSize': 65536})).statusCode,
+        200,
+      );
+      expect(locator.byId(id)!.maxOutputTokens, isNull);
+      expect((await listed('/modelkit/models'))['maxOutputTokens'], 65536);
+      expect((await listed('/modelkit/app-models'))['maxOutputTokens'], 65536);
+
+      // 显式设置后以显式值为准。
+      expect(
+        (await update(token, id, {'maxOutputTokens': 2048})).statusCode,
+        200,
+      );
+      expect((await listed('/modelkit/models'))['maxOutputTokens'], 2048);
+      expect((await listed('/modelkit/app-models'))['maxOutputTokens'], 2048);
+    });
+
+    test('非 chat 的应用模型即使注册了 maxOutputTokens 也不对外返回', () async {
+      final token = await registerBundle(_bundleA);
+      final id = await registerOk(token, {
+        ...decisionBody(),
+        'contextWindowSize': 4096,
+        'maxOutputTokens': 2048,
+      });
+
+      // 存储保持注册时的原样，只是不对外返回。
+      expect(locator.byId(id)!.contextSize, 4096);
+      expect(locator.byId(id)!.maxOutputTokens, 2048);
+
+      for (final path in ['/modelkit/models', '/modelkit/app-models']) {
+        final items = _decode(await get(Uri.parse('$host$path'))) as List<dynamic>;
+        final listed = items.cast<Map<String, dynamic>>().singleWhere(
+          (m) => m['id'] == id,
+        );
+        expect(listed['contextWindowSize'], 4096, reason: path);
+        expect(listed.containsKey('maxOutputTokens'), isFalse, reason: path);
+      }
+    });
+
+    test('PUT 是部分更新：给出则覆盖，缺省时保留原值，toggle 不丢失', () async {
+      final token = await registerBundle(_bundleA);
+      final id = await registerOk(token, {
+        ...chatBody('keep-max'),
+        'maxOutputTokens': 2048,
+      });
+
+      expect((await update(token, id, {'alias': 'a'})).statusCode, 200);
+      expect(locator.byId(id)!.maxOutputTokens, 2048);
+
+      expect(
+        (await update(token, id, {'maxOutputTokens': 8192})).statusCode,
+        200,
+      );
+      expect(locator.byId(id)!.maxOutputTokens, 8192);
+
+      expect((await toggle(token, id)).statusCode, 200);
+      expect(locator.byId(id)!.maxOutputTokens, 8192);
     });
   });
 
