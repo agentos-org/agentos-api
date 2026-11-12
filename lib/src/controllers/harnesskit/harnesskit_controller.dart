@@ -68,10 +68,15 @@ class HarnessKitController {
         .hasMatch(path);
     final isEngineStatusRead =
         request.method.toUpperCase() == 'GET' && isEngineControlPath;
+    final workspacePath = RegExp(r'^/v1/workspaces(?:/|$)').hasMatch(path);
+    final scopedWorkspaceRead =
+        (request.method.toUpperCase() == 'GET' && path == '/v1/workspaces') ||
+        (request.method.toUpperCase() == 'POST' &&
+            RegExp(r'^/v1/workspaces/[^/]+/validate$').hasMatch(path));
     if (!isHarnessApp &&
         ((isEngineControlPath && !isEngineStatusRead) ||
             path == '/v1/ops/snapshot' ||
-            RegExp(r'^/v1/workspaces(?:/|$)').hasMatch(path) ||
+            (workspacePath && !scopedWorkspaceRead) ||
             RegExp(r'^/admin/api/harness(?:/|$)').hasMatch(path))) {
       return _hostAccessDenied(appBundleId);
     }
@@ -93,35 +98,27 @@ class HarnessKitController {
     }
 
     try {
-      final requestBody = await _readBodyBytes(request);
-      if (!isHarnessApp && _containsHostWorkspaceBinding(path, requestBody)) {
-        return _hostAccessDenied(appBundleId);
+      final requiresIsolation = RegExp(
+        r'^/v1/(?:threads|runs|workspaces|ops)(?:/|$)',
+      ).hasMatch(path);
+      if (requiresIsolation &&
+          !await _supportsAppIsolation(client, appBundleId)) {
+        return Response(
+          503,
+          body: jsonEncode({
+            'error': {
+              'code': 'harness_isolation_unavailable',
+              'message': 'Harness runtime must support application isolation',
+            },
+          }),
+          headers: const {'content-type': 'application/json'},
+        );
       }
+      final requestBody = await _readBodyBytes(request);
       final scopedPath = scope?.scopeRequestPath(path) ?? path;
       final scopedQuery =
           scope?.scopeRequestQuery(path, request.url.queryParameters) ??
           request.url.queryParameters;
-      if (scope != null &&
-          _mayExecuteThreadWork(request.method, path, requestBody)) {
-        final threadPath = scopedPath.substring(0, scopedPath.lastIndexOf('/'));
-        final thread = await client.send(
-          method: 'GET',
-          path: threadPath,
-          actorBundleId: appBundleId,
-        );
-        if (thread.statusCode != 404) {
-          if (thread.statusCode != 200 || thread.bodyBytes == null) {
-            throw StateError('Cannot verify the thread workspace binding');
-          }
-          final snapshot = jsonDecode(utf8.decode(thread.bodyBytes!));
-          if (snapshot is! Map) {
-            throw StateError('Cannot verify the thread workspace binding');
-          }
-          if (snapshot['workspaceContext'] != null) {
-            return _hostAccessDenied(appBundleId);
-          }
-        }
-      }
       final scopedBody =
           scope?.scopeRequestBody(
             requestBody,
@@ -210,6 +207,24 @@ class HarnessKitController {
   String _runOwnerKey(String appBundleId, String runtimeRunId) =>
       '$appBundleId\u0000$runtimeRunId';
 
+  Future<bool> _supportsAppIsolation(
+    HarnessKitClient client,
+    String appBundleId,
+  ) async {
+    final response = await client.send(
+      method: 'GET',
+      path: '/v1/access-context',
+      actorBundleId: appBundleId,
+    );
+    if (response.statusCode != 200 || response.bodyBytes == null) return false;
+    try {
+      final body = jsonDecode(utf8.decode(response.bodyBytes!));
+      return body is Map && body['appIsolation'] == 'v1';
+    } on FormatException {
+      return false;
+    }
+  }
+
   Response _hostAccessDenied(String appBundleId) {
     requestLogger.warning(
       'HarnessKit: host runtime access denied for $appBundleId.',
@@ -225,43 +240,6 @@ class HarnessKitController {
       }),
       headers: const {'content-type': 'application/json'},
     );
-  }
-
-  bool _containsHostWorkspaceBinding(String path, List<int>? body) {
-    if (body == null ||
-        body.isEmpty ||
-        !RegExp(r'^/v1/threads/[^/]+/(?:runs|commands)$').hasMatch(path)) {
-      return false;
-    }
-    try {
-      final value = jsonDecode(utf8.decode(body));
-      if (value is! Map) return false;
-      return value['type'] == 'set_thread_workspace' ||
-          value['workspaceId'] != null;
-    } on FormatException {
-      return false;
-    }
-  }
-
-  bool _mayExecuteThreadWork(String method, String path, List<int>? body) {
-    if (method.toUpperCase() != 'POST' ||
-        !RegExp(r'^/v1/threads/[^/]+/(?:runs|commands)$').hasMatch(path)) {
-      return false;
-    }
-    if (path.endsWith('/runs')) return true;
-    if (body == null || body.isEmpty) return true;
-    try {
-      final value = jsonDecode(utf8.decode(body));
-      if (value is! Map) return true;
-      return !const {
-        'stop_turn',
-        'pause_run',
-        'discard_draft',
-        'reorder_draft',
-      }.contains(value['type']);
-    } on FormatException {
-      return true;
-    }
   }
 
   Stream<List<int>> _scopeEventStream(

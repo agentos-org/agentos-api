@@ -152,12 +152,11 @@ void main() {
     },
   );
 
-  test('third-party apps cannot inspect or mutate host workspaces', () async {
+  test('third-party apps cannot mutate workspace registration', () async {
     final token = await register('com.test.appA');
     final host = await register('com.litevar.agentosHarness');
     for (final (method, path, body)
         in <(String, String, Map<String, Object?>?)>[
-          ('GET', '/v1/workspaces', null),
           (
             'POST',
             '/v1/workspaces',
@@ -165,19 +164,7 @@ void main() {
               'folderPaths': ['/private'],
             },
           ),
-          ('POST', '/v1/workspaces/local/validate', {}),
           ('GET', '/admin/api/harness/skills', null),
-          ('POST', '/v1/threads/chat/runs', {'workspaceId': 'local'}),
-          (
-            'POST',
-            '/v1/threads/chat/commands',
-            {'type': 'set_thread_workspace', 'workspaceId': null},
-          ),
-          (
-            'POST',
-            '/v1/threads/chat/commands',
-            {'type': 'submit_turn', 'workspaceId': 'local'},
-          ),
         ]) {
       final previousCalls = upstream.calls;
       final (response, value) = await call(token, method, path, body);
@@ -187,28 +174,52 @@ void main() {
     }
     final (hostResponse, _) = await call(host, 'GET', '/v1/workspaces');
     expect(hostResponse.statusCode, 200);
+    final (appResponse, _) = await call(token, 'GET', '/v1/workspaces');
+    expect(appResponse.statusCode, 200);
+    expect(upstream.actor, 'com.test.appA');
+  });
+
+  test('a scoped runtime can resume an app-owned workspace; old runtimes fail closed', () async {
+    final token = await register('com.test.appA');
+    upstream.workspaceBound = true;
+    final (response, value) = await call(
+      token,
+      'POST',
+      '/v1/threads/chat/commands',
+      {'type': 'resume_run', 'commandId': 'resume', 'targetRunId': 'run-7'},
+    );
+    expect(response.statusCode, 202);
+    expect(value['status'], 'accepted');
+    upstream.supportsIsolation = false;
+    final (denied, body) = await call(token, 'GET', '/v1/threads');
+    expect(denied.statusCode, 503);
+    expect((body['error'] as Map)['code'], 'harness_isolation_unavailable');
+    final (deniedWrite, _) = await call(
+      token,
+      'POST',
+      '/v1/threads/chat/commands',
+      {'type': 'submit_turn', 'commandId': 'blocked', 'workspaceId': 'other'},
+    );
+    expect(deniedWrite.statusCode, 503);
   });
 
   test(
-    'existing host workspace bindings cannot be used by third-party apps',
+    'gateway uses token identity instead of a caller-supplied app header',
     () async {
       final token = await register('com.test.appA');
-      upstream.workspaceBound = true;
-      final (response, value) = await call(
-        token,
-        'POST',
-        '/v1/threads/chat/commands',
-        {'type': 'resume_run', 'commandId': 'resume', 'targetRunId': 'run-7'},
+      final response = await gateway(
+        Request(
+          'GET',
+          Uri.parse('http://localhost/harnesskit/v1/workspaces'),
+          headers: {
+            'authorization': 'Bearer $token',
+            'x-agentos-app-bundle-id': 'com.litevar.agentosHarness',
+          },
+        ),
       );
-      expect(response.statusCode, 403);
-      expect((value['error'] as Map)['code'], 'harness_host_access_forbidden');
-      // A running task can still be stopped even if its old binding is denied.
-      final (stop, _) = await call(token, 'POST', '/v1/threads/chat/commands', {
-        'type': 'stop_turn',
-        'commandId': 'stop',
-        'targetTurnId': 'turn-1',
-      });
-      expect(stop.statusCode, 202);
+      expect(response.statusCode, 200);
+      await response.readAsString();
+      expect(upstream.actor, 'com.test.appA');
     },
   );
 }
@@ -224,6 +235,8 @@ final class _FakeHarness extends HarnessKitClient {
   final Set<String> knownSources = {'host-thread'};
   bool enforceForkOwnership = false;
   bool workspaceBound = false;
+  bool supportsIsolation = true;
+  String? actor;
   @override
   Future<HarnessKitClientResponse> send({
     required String method,
@@ -235,6 +248,19 @@ final class _FakeHarness extends HarnessKitClient {
     String? actorBundleId,
   }) async {
     calls++;
+    actor = actorBundleId;
+    if (path == '/v1/access-context') {
+      return HarnessKitClientResponse(
+        statusCode: 200,
+        headers: {'content-type': 'application/json'},
+        bodyBytes: utf8.encode(
+          jsonEncode({
+            'mode': 'local',
+            if (supportsIsolation) 'appIsolation': 'v1',
+          }),
+        ),
+      );
+    }
     this.body = body == null || body.isEmpty
         ? null
         : jsonDecode(utf8.decode(body)) as Map<String, dynamic>;
