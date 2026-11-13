@@ -152,19 +152,36 @@ void main() {
     },
   );
 
-  test('third-party apps cannot mutate workspace registration', () async {
+  test('third-party workspace requests use app identity and preserve host controls', () async {
     final token = await register('com.test.appA');
-    final host = await register('com.litevar.agentosHarness');
     for (final (method, path, body)
         in <(String, String, Map<String, Object?>?)>[
+          ('GET', '/v1/workspaces', null),
           (
             'POST',
             '/v1/workspaces',
             {
-              'folderPaths': ['/private'],
+              'folderPaths': ['/project'],
             },
           ),
+          ('PATCH', '/v1/workspaces/own', {'name': 'renamed'}),
+          ('POST', '/v1/workspaces/own/relink', {'rootPath': '/other'}),
+          ('POST', '/v1/workspaces/own/validate', <String, Object?>{}),
+        ]) {
+      final (response, _) = await call(token, method, path, body);
+      expect(response.statusCode, 200, reason: '$method $path');
+      expect(upstream.actor, 'com.test.appA');
+      expect(upstream.lastMethod, method);
+      expect(upstream.lastPath, path);
+      expect(upstream.body, body);
+    }
+    for (final (method, path, body)
+        in <(String, String, Map<String, Object?>?)>[
+          ('DELETE', '/v1/workspaces/own', null),
+          ('POST', '/v1/workspaces/own/unknown', null),
           ('GET', '/admin/api/harness/skills', null),
+          ('PUT', '/v1/runtime/harness-engine', {'engine': 'codex'}),
+          ('GET', '/v1/ops/snapshot', null),
         ]) {
       final previousCalls = upstream.calls;
       final (response, value) = await call(token, method, path, body);
@@ -172,11 +189,13 @@ void main() {
       expect((value['error'] as Map)['code'], 'harness_host_access_forbidden');
       expect(upstream.calls, previousCalls);
     }
-    final (hostResponse, _) = await call(host, 'GET', '/v1/workspaces');
-    expect(hostResponse.statusCode, 200);
-    final (appResponse, _) = await call(token, 'GET', '/v1/workspaces');
-    expect(appResponse.statusCode, 200);
-    expect(upstream.actor, 'com.test.appA');
+    upstream.supportsIsolation = false;
+    final (denied, value) = await call(token, 'POST', '/v1/workspaces', {
+      'folderPaths': ['/project'],
+    });
+    expect(denied.statusCode, 503);
+    expect((value['error'] as Map)['code'], 'harness_isolation_unavailable');
+    expect(upstream.lastPath, '/v1/access-context');
   });
 
   test('a scoped runtime can resume an app-owned workspace; old runtimes fail closed', () async {
@@ -237,6 +256,8 @@ final class _FakeHarness extends HarnessKitClient {
   bool workspaceBound = false;
   bool supportsIsolation = true;
   String? actor;
+  String? lastMethod;
+  String? lastPath;
   @override
   Future<HarnessKitClientResponse> send({
     required String method,
@@ -249,6 +270,8 @@ final class _FakeHarness extends HarnessKitClient {
   }) async {
     calls++;
     actor = actorBundleId;
+    lastMethod = method;
+    lastPath = path;
     if (path == '/v1/access-context') {
       return HarnessKitClientResponse(
         statusCode: 200,

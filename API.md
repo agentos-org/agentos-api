@@ -30,12 +30,14 @@ For `/harnesskit/*`, the bearer token must be an AppKit-issued token from
 `POST /appkit/register`. Every valid AppKit token can use the shared host
 runtime; Apps do not declare `harnessKit` or register separately. The Gateway
 replaces the AppKit token with the sidecar-only token and logically isolates
-external Apps' threads, runs, and event access by the authenticated
+external Apps' threads, runs, and event access by the AppKit token's
 `bundleId`. The built-in Harness and Shell sidebar keep using the default
-namespace and share their existing history. Only the built-in Harness App can
-access runtime controls, the global operational snapshot, host workspace APIs,
-workspace bindings, and host Harness settings. External Apps may fork only
-their own scoped threads. Apps call this
+namespace and share their existing history. Apps can register, manage and bind
+their own local workspaces without a directory approval prompt. Only the built-in
+Harness App can switch the engine, access the global operational snapshot and
+change host Harness settings. External Apps may fork only their own scoped threads.
+AppKit bundle IDs are caller-declared and do not prevent malicious impersonation.
+Apps call this
 Gateway API and do not provide a Harness HTTP server. Each run supplies its own
 tool policy. AppKit token validity controls access; stopping an App backend does
 not stop the shared runtime. Legacy threads without recorded App ownership

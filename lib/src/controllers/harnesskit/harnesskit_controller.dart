@@ -69,14 +69,18 @@ class HarnessKitController {
     final isEngineStatusRead =
         request.method.toUpperCase() == 'GET' && isEngineControlPath;
     final workspacePath = RegExp(r'^/v1/workspaces(?:/|$)').hasMatch(path);
-    final scopedWorkspaceRead =
-        (request.method.toUpperCase() == 'GET' && path == '/v1/workspaces') ||
-        (request.method.toUpperCase() == 'POST' &&
-            RegExp(r'^/v1/workspaces/[^/]+/validate$').hasMatch(path));
+    final method = request.method.toUpperCase();
+    final scopedWorkspaceRequest =
+        ((method == 'GET' || method == 'POST') && path == '/v1/workspaces') ||
+        (method == 'PATCH' &&
+            RegExp(r'^/v1/workspaces/[^/]+$').hasMatch(path)) ||
+        (method == 'POST' &&
+            RegExp(r'^/v1/workspaces/[^/]+/(?:validate|relink)$')
+                .hasMatch(path));
     if (!isHarnessApp &&
         ((isEngineControlPath && !isEngineStatusRead) ||
             path == '/v1/ops/snapshot' ||
-            (workspacePath && !scopedWorkspaceRead) ||
+            (workspacePath && !scopedWorkspaceRequest) ||
             RegExp(r'^/admin/api/harness(?:/|$)').hasMatch(path))) {
       return _hostAccessDenied(appBundleId);
     }
