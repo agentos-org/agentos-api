@@ -146,30 +146,16 @@ class AppKitService {
   );
 
   /// Host-only issuance for its trusted ToolKit worker. This is never exposed
-  /// by AppKit's public registration handler. A host may re-register its own
-  /// existing credential when replacing a Gateway while that worker is live.
-  TokenInfo registerInternalToolClient(AppBundleDto bundle, {String? token}) =>
-      _registerBundle(
-        bundle,
-        internalToolAccess: true,
-        hostIssued: true,
-        existingToken: token,
-      );
+  /// by AppKit's public registration handler.
+  TokenInfo registerInternalToolClient(AppBundleDto bundle) =>
+      _registerBundle(bundle, internalToolAccess: true, hostIssued: true);
 
   TokenInfo _registerBundle(
     AppBundleDto bundle, {
     required bool internalToolAccess,
     bool hostIssued = false,
-    String? existingToken,
   }) {
-    if (existingToken != null &&
-        (!internalToolAccess ||
-            !RegExp(r'^sk-internal-[A-Za-z0-9_-]{40,}$')
-                .hasMatch(existingToken) ||
-            _tokenRegistry.containsKey(existingToken))) {
-      throw ArgumentError('Invalid or duplicate internal tool credential.');
-    }
-    final token = existingToken ?? _issueToken(internal: hostIssued);
+    final token = _issueToken(internal: hostIssued);
     final registered = _RegisteredApp(
       token: token,
       bundleId: bundle.bundleId,

@@ -108,75 +108,45 @@ void main() {
     await statuses.close();
   });
 
-  test(
-    'a recreated Gateway restores the host-only Harness credential',
-    () async {
-      final services = <AppKitService>[];
-      String? token;
-      void build({String? previous}) {
-        createGatewayHandler(
-          serviceLocator: DefaultServiceLocator(),
-          kernelFuture: Future<KernelService?>.value(null),
-          liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:1'),
-          harnessKitClient: HarnessKitClient(
-            baseUri: Uri.parse('http://127.0.0.1:1'),
-            internalBearerToken: 'sidecar-test',
-          ),
-          internalHarnessToolToken: previous,
-          onHarnessKitReady: (value) => token = value,
-          onAppKitReady: services.add,
-          enableLogging: false,
-        );
-      }
-
-      build();
-      final original = token!;
-      services.first.closeSubscriptions();
-      await services.first.subscriptionCleanup;
-      build(previous: original);
-      expect(token, original);
-      expect(services.last.isInternalToolToken(original), isTrue);
-      final forged = services.last
-          .registerBundle(AppBundleDto(bundleId: defaultHarnessKitBundleId))
-          .token;
-      expect(services.last.isInternalToolToken(forged), isFalse);
-      services.last.closeSubscriptions();
-      await services.last.subscriptionCleanup;
-    },
-  );
-  test(
-    'host can restore its internal credential after gateway replacement',
-    () {
-      final first = AppKitService();
-      final token = first
-          .registerInternalToolClient(
-            AppBundleDto(bundleId: 'com.example.harness'),
-          )
-          .token;
-      first.closeSubscriptions();
-      final second = AppKitService();
-      final restored = second
-          .registerInternalToolClient(
-            AppBundleDto(bundleId: 'com.example.harness'),
-            token: token,
-          )
-          .token;
-      final forged = second
-          .registerBundle(AppBundleDto(bundleId: 'com.example.harness'))
-          .token;
-      expect(restored, token);
-      expect(second.isInternalToolToken(token), isTrue);
-      expect(second.isInternalToolToken(forged), isFalse);
-      expect(
-        () => second.registerInternalToolClient(
-          AppBundleDto(bundleId: 'com.example.other'),
-          token: 'predictable',
-        ),
-        throwsArgumentError,
-      );
-      second.closeSubscriptions();
-    },
-  );
+  test('Gateway provides a host-issued credential when requested', () async {
+    late AppKitService service;
+    String? token;
+    createGatewayHandler(
+      serviceLocator: DefaultServiceLocator(),
+      kernelFuture: Future<KernelService?>.value(null),
+      liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:1'),
+      harnessKitClient: HarnessKitClient(
+        baseUri: Uri.parse('http://127.0.0.1:1'),
+        internalBearerToken: 'sidecar-test',
+      ),
+      onHarnessKitReady: (value) => token = value,
+      onAppKitReady: (value) => service = value,
+      enableLogging: false,
+    );
+    expect(service.isInternalToolToken(token!), isTrue);
+    final forged = service
+        .registerBundle(AppBundleDto(bundleId: defaultHarnessKitBundleId))
+        .token;
+    expect(service.isInternalToolToken(forged), isFalse);
+    service.closeSubscriptions();
+    await service.subscriptionCleanup;
+  });
+  test('host-issued registration survives gateway replacement', () {
+    final first = AppKitService();
+    final token = first
+        .registerInternalToolClient(
+          AppBundleDto(bundleId: 'com.example.harness'),
+        )
+        .token;
+    first.closeSubscriptions();
+    final second = first.nextGeneration();
+    final forged = second
+        .registerBundle(AppBundleDto(bundleId: 'com.example.harness'))
+        .token;
+    expect(second.isInternalToolToken(token), isTrue);
+    expect(second.isInternalToolToken(forged), isFalse);
+    second.closeSubscriptions();
+  });
 
   test(
     'subscription and binding generations protect the current session',

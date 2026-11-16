@@ -59,7 +59,6 @@ Handler createGatewayHandler({
   void Function(AuthKitBridge bridge)? onAuthKitBridgeReady,
   HarnessKitClient? harnessKitClient,
   HarnessKitClientRegistry? harnessKitClientRegistry,
-  String? internalHarnessToolToken,
   void Function(String token)? onHarnessKitReady,
   AppKitService? appKitServiceOverride,
   Set<String> appToolConsumerBundleIds = const {},
@@ -78,7 +77,6 @@ Handler createGatewayHandler({
     onAuthKitBridgeReady: onAuthKitBridgeReady,
     harnessKitClient: harnessKitClient,
     harnessKitClientRegistry: harnessKitClientRegistry,
-    internalHarnessToolToken: internalHarnessToolToken,
     onHarnessKitReady: onHarnessKitReady,
     appKitServiceOverride: appKitServiceOverride,
     appToolConsumerBundleIds: appToolConsumerBundleIds,
@@ -124,7 +122,6 @@ Router createGatewayRouter({
   void Function(AuthKitBridge bridge)? onAuthKitBridgeReady,
   HarnessKitClient? harnessKitClient,
   HarnessKitClientRegistry? harnessKitClientRegistry,
-  String? internalHarnessToolToken,
   void Function(String token)? onHarnessKitReady,
   AppKitService? appKitServiceOverride,
   Set<String> appToolConsumerBundleIds = const {},
@@ -229,7 +226,6 @@ Router createGatewayRouter({
       final harnessAgentosToken = appKitService
           .registerInternalToolClient(
             AppBundleDto(bundleId: defaultHarnessKitBundleId),
-            token: internalHarnessToolToken,
           )
           .token;
       onHarnessKitReady(harnessAgentosToken);
