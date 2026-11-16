@@ -17,6 +17,76 @@ class _StatusLocator extends DefaultServiceLocator {
 }
 
 void main() {
+  test(
+    'bundle capabilities use ordinary registration and survive a restart',
+    () async {
+      final first = AppKitService(
+        appToolConsumerBundleIds: const {'com.example.agent'},
+      );
+      final agent = first
+          .registerBundle(AppBundleDto(bundleId: 'com.example.agent'))
+          .token;
+      final other = first
+          .registerBundle(AppBundleDto(bundleId: 'com.example.other'))
+          .token;
+      final sameClaim = first
+          .registerBundle(AppBundleDto(bundleId: 'com.example.agent'))
+          .token;
+      expect(agent, isNot(startsWith('sk-internal-')));
+      expect(first.isInternalToolToken(agent), isTrue);
+      expect(first.isInternalToolToken(sameClaim), isTrue);
+      expect(first.isInternalToolToken(other), isFalse);
+
+      final ended = Completer<void>();
+      final subscription = first
+          .subscribe(agent)
+          .listen((_) {}, onDone: ended.complete);
+      first.closeSubscriptions();
+      await ended.future.timeout(const Duration(seconds: 2));
+      await subscription.cancel();
+      final next = first.nextGeneration();
+      expect(next.isTokenValid(agent), isTrue);
+      expect(next.isInternalToolToken(agent), isTrue);
+      expect(next.isInternalToolToken(sameClaim), isTrue);
+      expect(next.isInternalToolToken(other), isFalse);
+      expect(next.canSubscribe(agent), isTrue);
+      expect(first.canSubscribe(agent), isFalse);
+
+      final revoked = next.nextGeneration(appToolConsumerBundleIds: const {});
+      expect(revoked.isTokenValid(agent), isTrue);
+      expect(revoked.isInternalToolToken(agent), isFalse);
+      next.closeSubscriptions();
+      revoked.closeSubscriptions();
+    },
+  );
+
+  test(
+    'Gateway uses ordinary bundle registration without a host token',
+    () async {
+      late AppKitService service;
+      createGatewayHandler(
+        serviceLocator: DefaultServiceLocator(),
+        kernelFuture: Future<KernelService?>.value(null),
+        liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:1'),
+        harnessKitClient: HarnessKitClient(
+          baseUri: Uri.parse('http://127.0.0.1:1'),
+          internalBearerToken: 'sidecar-test',
+        ),
+        appToolConsumerBundleIds: const {'com.example.agent'},
+        onAppKitReady: (value) => service = value,
+        enableLogging: false,
+      );
+      expect(service.registeredBundleIds, isEmpty);
+      final token = service
+          .registerBundle(AppBundleDto(bundleId: 'com.example.agent'))
+          .token;
+      expect(token, isNot(startsWith('sk-internal-')));
+      expect(service.isInternalToolToken(token), isTrue);
+      service.closeSubscriptions();
+      await service.subscriptionCleanup;
+    },
+  );
+
   test('closing a Gateway also disposes its OpenTool tracker', () async {
     final cancelled = Completer<void>();
     final statuses = StreamController<ServiceStatusEvent>.broadcast(

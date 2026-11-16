@@ -11,8 +11,12 @@ import '../../models/app/app_models.dart';
 final Logger _appKitLogger = Logger('agentos_server');
 
 class AppKitService {
+  AppKitService({Set<String> appToolConsumerBundleIds = const {}})
+    : _appToolConsumerBundleIds = Set.unmodifiable(appToolConsumerBundleIds);
+
   static const int _maxPendingEventsPerBundle = 100;
 
+  final Set<String> _appToolConsumerBundleIds;
   final List<String> _apps = [];
   final Map<String, _RegisteredApp> _tokenRegistry = {};
   final Map<String, String> _bundleTokens = {};
@@ -104,7 +108,7 @@ class AppKitService {
   bool isLocalToolEventSubscriber(String bundleId) =>
       _localToolEventSubscribers.contains(bundleId);
 
-  /// Whether the subscriber owns a host-issued internal ToolKit credential.
+  /// Whether the subscriber's registered bundle can use internal App tools.
   bool isInternalToolEventSubscriber(String bundleId) =>
       _internalToolEventSubscribers.contains(bundleId);
 
@@ -115,7 +119,7 @@ class AppKitService {
 
   bool isTokenValid(String token) => _registeredAppForToken(token) != null;
 
-  /// The exact credential is marked internally, not its self-declared bundle.
+  /// Whether this registered token can use internal App tools.
   bool isInternalToolToken(String token) =>
       _registeredAppForToken(token)?.internalToolAccess == true;
 
@@ -136,18 +140,26 @@ class AppKitService {
     }
   }
 
-  TokenInfo registerBundle(AppBundleDto bundle) =>
-      _registerBundle(bundle, internalToolAccess: false);
+  TokenInfo registerBundle(AppBundleDto bundle) => _registerBundle(
+    bundle,
+    internalToolAccess: _appToolConsumerBundleIds.contains(bundle.bundleId),
+  );
 
   /// Host-only issuance for its trusted ToolKit worker. This is never exposed
   /// by AppKit's public registration handler. A host may re-register its own
   /// existing credential when replacing a Gateway while that worker is live.
   TokenInfo registerInternalToolClient(AppBundleDto bundle, {String? token}) =>
-      _registerBundle(bundle, internalToolAccess: true, existingToken: token);
+      _registerBundle(
+        bundle,
+        internalToolAccess: true,
+        hostIssued: true,
+        existingToken: token,
+      );
 
   TokenInfo _registerBundle(
     AppBundleDto bundle, {
     required bool internalToolAccess,
+    bool hostIssued = false,
     String? existingToken,
   }) {
     if (existingToken != null &&
@@ -157,12 +169,13 @@ class AppKitService {
             _tokenRegistry.containsKey(existingToken))) {
       throw ArgumentError('Invalid or duplicate internal tool credential.');
     }
-    final token = existingToken ?? _issueToken(internal: internalToolAccess);
+    final token = existingToken ?? _issueToken(internal: hostIssued);
     final registered = _RegisteredApp(
       token: token,
       bundleId: bundle.bundleId,
       appGroupId: bundle.appGroupId,
       internalToolAccess: internalToolAccess,
+      hostIssued: hostIssued,
     );
     _bundleTokens[bundle.bundleId] = token;
     _tokenRegistry[token] = registered;
@@ -174,6 +187,33 @@ class AppKitService {
       bundleId: registered.bundleId,
       appGroupId: registered.effectiveAppGroupId,
     );
+  }
+
+  /// Copies registered identities into a fresh Gateway generation without
+  /// retaining any subscriptions, backends, or queued events.
+  ///
+  /// This keeps normal AppKit credentials usable when the Gateway restarts
+  /// while the clients that registered them are still running.
+  AppKitService nextGeneration({Set<String>? appToolConsumerBundleIds}) {
+    final next = AppKitService(
+      appToolConsumerBundleIds:
+          appToolConsumerBundleIds ?? _appToolConsumerBundleIds,
+    );
+    for (final entry in _tokenRegistry.entries) {
+      final app = entry.value;
+      next._tokenRegistry[entry.key] = _RegisteredApp(
+        token: app.token,
+        bundleId: app.bundleId,
+        appGroupId: app.appGroupId,
+        internalToolAccess:
+            app.hostIssued ||
+            next._appToolConsumerBundleIds.contains(app.bundleId),
+        hostIssued: app.hostIssued,
+      );
+    }
+    next._bundleTokens.addAll(_bundleTokens);
+    next._apps.addAll(_apps);
+    return next;
   }
 
   bool bindAgents({required String token, required List<AgentInfoDto> agents}) {
@@ -495,12 +535,14 @@ class _RegisteredApp {
     required this.bundleId,
     this.appGroupId,
     this.internalToolAccess = false,
+    this.hostIssued = false,
   });
 
   final String token;
   final String bundleId;
   final String? appGroupId;
   final bool internalToolAccess;
+  final bool hostIssued;
 
   String get effectiveAppGroupId => appGroupId ?? bundleId;
 }

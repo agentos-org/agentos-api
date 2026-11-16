@@ -61,6 +61,8 @@ Handler createGatewayHandler({
   HarnessKitClientRegistry? harnessKitClientRegistry,
   String? internalHarnessToolToken,
   void Function(String token)? onHarnessKitReady,
+  AppKitService? appKitServiceOverride,
+  Set<String> appToolConsumerBundleIds = const {},
   NotifyKitService? notifyKitService,
   void Function(NotifyKitService service)? onNotifyKitReady,
   void Function(AppKitService service)? onAppKitReady,
@@ -78,6 +80,8 @@ Handler createGatewayHandler({
     harnessKitClientRegistry: harnessKitClientRegistry,
     internalHarnessToolToken: internalHarnessToolToken,
     onHarnessKitReady: onHarnessKitReady,
+    appKitServiceOverride: appKitServiceOverride,
+    appToolConsumerBundleIds: appToolConsumerBundleIds,
     notifyKitService: notifyKitService,
     onNotifyKitReady: onNotifyKitReady,
     onAppKitReady: onAppKitReady,
@@ -122,6 +126,8 @@ Router createGatewayRouter({
   HarnessKitClientRegistry? harnessKitClientRegistry,
   String? internalHarnessToolToken,
   void Function(String token)? onHarnessKitReady,
+  AppKitService? appKitServiceOverride,
+  Set<String> appToolConsumerBundleIds = const {},
   NotifyKitService? notifyKitService,
   void Function(NotifyKitService service)? onNotifyKitReady,
   void Function(AppKitService service)? onAppKitReady,
@@ -138,7 +144,9 @@ Router createGatewayRouter({
   router.mount('/', systemController.router.call);
 
   // AppKit service (shared instance for token-bundleId resolution)
-  final appKitService = AppKitService();
+  final appKitService =
+      appKitServiceOverride ??
+      AppKitService(appToolConsumerBundleIds: appToolConsumerBundleIds);
   // Lets the host push shell-originated events (for example
   // `notification.activated`) to Apps through their AppKit SSE channel.
   onAppKitReady?.call(appKitService);
@@ -215,17 +223,16 @@ Router createGatewayRouter({
   // host runtime. App bundle identity is retained for data scoping, and each
   // run can provide its own tool policy; custom hosts can inject client overrides.
   if (harnessKitClient != null || harnessKitClientRegistry != null) {
-    // The sidecar needs a valid AppKit credential when it calls the Gateway's
-    // ToolKit. This token is internal to the current Gateway process and is
-    // never returned by the public SDK surface.
-    if (harnessKitClient != null) {
+    // Some hosts explicitly request a host-issued ToolKit credential.
+    // Others use ordinary AppKit registration for their configured bundles.
+    if (harnessKitClient != null && onHarnessKitReady != null) {
       final harnessAgentosToken = appKitService
           .registerInternalToolClient(
             AppBundleDto(bundleId: defaultHarnessKitBundleId),
             token: internalHarnessToolToken,
           )
           .token;
-      onHarnessKitReady?.call(harnessAgentosToken);
+      onHarnessKitReady(harnessAgentosToken);
     }
     final harnessKitController = HarnessKitController(
       client: harnessKitClient,
