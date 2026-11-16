@@ -51,6 +51,8 @@ class OpenToolClient {
   ///
   /// Keep calling [send] so implementations overriding it remain usable. The
   /// cancellation context is private to this request, not the shared client.
+  /// With an injected shared [HttpClient], a connection still being opened
+  /// cannot be aborted individually until `openUrl` returns its request.
   Future<OpenToolClientResponse> sendBufferedWithTimeout({
     required String method,
     required String path,
