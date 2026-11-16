@@ -57,7 +57,7 @@ void main() {
         isAppModel: true,
         appBundleId: 'com.example.app',
       );
-      // 旧使用端只看 isRemote/isCustom 时，会把它当成 platform。
+      // A legacy consumer that only looks at isRemote/isCustom would treat it as platform.
       expect(model.isRemote, isTrue);
       expect(model.isCustom, isFalse);
       expect(model.source, LlmModelSource.app);

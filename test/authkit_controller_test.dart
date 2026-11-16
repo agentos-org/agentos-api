@@ -75,7 +75,7 @@ void main() {
       expect(body['status'], 'opened');
       expect(delivered?.launchUri, _validLaunchUri);
       expect(delivered?.requestId, 'ar_83d94c');
-      // bundleId 只用于本机识别，授权主体是 Server 侧的 client_id
+      // bundleId is only used for local identification; the authorization subject is the client_id on the Server side
       expect(delivered?.bundleId, 'com.demo.appauth');
     });
 
@@ -89,7 +89,7 @@ void main() {
 
       final response = await _open(host, appToken, _validLaunchUri);
 
-      // 用户还没操作，但请求已经返回
+      // The user has not acted yet, but the request has already returned
       expect(decision.isCompleted, isFalse);
       expect(jsonDecode(response.body)['status'], 'opened');
       decision.complete(

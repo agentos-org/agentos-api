@@ -2,18 +2,18 @@ import 'dart:async';
 
 import 'package:logging/logging.dart';
 
-/// 第三方 App 授权请求的本机投递桥（新 AuthKit 流程）。
+/// Local delivery bridge for third-party app authorization requests (new AuthKit flow).
 ///
-/// 新流程中授权权威在 AgentOS Server：第三方 Server 先向 Server 创建授权请求
-/// 并拿到 `launchUri`，第三方 Client 通过 SDK 把 `launchUri` 投递到本机，
-/// 由 AgentOS Desktop 与 Server 交互并展示可信授权页。
+/// In the new flow the authorization authority is the AgentOS Server: the third-party server first creates an authorization request on the Server
+/// and gets a `launchUri`; the third-party client delivers the `launchUri` to this machine through the SDK,
+/// and AgentOS Desktop talks to the Server and shows a trusted authorization page.
 ///
-/// 本类只负责「投递」这一段，刻意不做以下事情：
-/// - 不与 AgentOS Server 通信（由 Desktop 用自己的会话凭证完成）
-/// - 不签发/持有任何 OAuth 凭证
-/// - 不持久化授权记录
+/// This class only handles the "delivery" part and deliberately does not do the following:
+/// - it does not talk to the AgentOS Server (Desktop does that with its own session credentials)
+/// - it does not issue or hold any OAuth credentials
+/// - it does not persist authorization records
 ///
-/// 因此它与将被下线的本地 `AuthKitService` 无关，可独立存活。
+/// It is therefore unrelated to the local `AuthKitService` that will be retired, and can live on independently.
 class AuthKitBridge {
   AuthKitBridge({Logger? logger})
       : _logger = logger ?? Logger('agentos_api.authkit');
@@ -22,10 +22,10 @@ class AuthKitBridge {
 
   AuthKitHandler? _handler;
 
-  /// 宿主（Desktop）是否已注册处理器。
+  /// Whether the host (Desktop) has registered a handler.
   bool get hasHandler => _handler != null;
 
-  /// 由宿主在 UI 就绪后注册；重复注册会覆盖旧处理器。
+  /// Registered by the host once the UI is ready; registering again replaces the old handler.
   void registerHandler(AuthKitHandler handler) {
     _handler = handler;
     _logger.info('AuthKit handler registered');
@@ -36,14 +36,14 @@ class AuthKitBridge {
     _logger.info('AuthKit handler unregistered');
   }
 
-  /// 把授权请求投递给宿主展示。
+  /// Deliver the authorization request to the host for display.
   ///
-  /// [waitForDecision] 为 false（默认）时，宿主一旦成功展示授权页即返回
-  /// [AuthKitPresentationStatus.opened]，不等待用户操作 —— 第三方 Client 应以
-  /// 自己 Server 的事务状态为准，而不是依赖本机返回值。
+  /// When [waitForDecision] is false (default), the host returns [AuthKitPresentationStatus.opened] as soon as the authorization page is shown,
+  /// without waiting for user action - the third-party client should rely on the transaction state of
+  /// its own server rather than on the local return value.
   ///
-  /// [waitForDecision] 为 true 时最多等待 [decisionTimeout]；超时仍返回
-  /// `opened`（表示已展示但尚无结论），不视为失败。
+  /// When [waitForDecision] is true it waits at most [decisionTimeout]; on timeout it still returns
+  /// `opened` (shown but no conclusion yet), which is not treated as a failure.
   Future<AuthKitPresentation> deliver(
     AuthKitDelivery delivery, {
     bool waitForDecision = false,
@@ -99,11 +99,11 @@ class AuthKitBridge {
   }
 }
 
-/// 宿主处理器：接收投递，返回展示结果 + 可选的决定 Future。
+/// Host handler: receives the delivery and returns the presentation result + an optional decision Future.
 typedef AuthKitHandler = Future<AuthKitPresentationHandle>
     Function(AuthKitDelivery delivery);
 
-/// 一次投递的载荷。
+/// Payload of one delivery.
 class AuthKitDelivery {
   const AuthKitDelivery({
     required this.launchUri,
@@ -111,18 +111,18 @@ class AuthKitDelivery {
     this.bundleId,
   });
 
-  /// 由第三方 Server 从 AgentOS Server 取得的原始唤起地址，原样透传。
+  /// The original launch address that the third-party server got from the AgentOS Server, passed through unchanged.
   final String launchUri;
 
-  /// 从 [launchUri] 解析出的授权请求标识，对本机是不透明值。
+  /// The authorization request identifier parsed from [launchUri]; an opaque value to this machine.
   final String requestId;
 
-  /// 投递方的 AppKit bundleId。仅用于日志与本机识别（例如把窗口带到前台），
-  /// **不是**授权主体 —— 授权主体是 Server 侧的 `client_id`。
+  /// The AppKit bundleId of the sender. Only used for logs and local identification (e.g. bringing the window to the front),
+  /// it is **not** the authorization subject - the subject is the `client_id` on the Server side.
   final String? bundleId;
 }
 
-/// 展示阶段的结果，以及（可选）用户决定的后续结果。
+/// The result of the presentation phase and (optionally) the later result of the user's decision.
 class AuthKitPresentationHandle {
   const AuthKitPresentationHandle({
     required this.presentation,
@@ -136,14 +136,14 @@ class AuthKitPresentationHandle {
 
   final AuthKitPresentation presentation;
 
-  /// 用户做出选择后完成；不支持时为 null。
+  /// Completes after the user makes a choice; null when unsupported.
   final Future<AuthKitPresentation>? decision;
 }
 
-/// 本机交互状态。
+/// Local interaction state.
 ///
-/// 刻意不含任何 OAuth 凭证：`submitted` 只表示 Desktop 已把用户决定提交给
-/// AgentOS Server，不代表第三方登录已完成。
+/// Deliberately contains no OAuth credentials: `submitted` only means Desktop has submitted the user's decision to the
+/// AgentOS Server and does not mean the third-party login has completed.
 enum AuthKitPresentationStatus { opened, submitted, denied, failed }
 
 class AuthKitPresentation {
@@ -169,42 +169,42 @@ class AuthKitPresentation {
       };
 }
 
-/// 投递与展示阶段的错误码。SDK 侧枚举需与此保持一致。
+/// Error codes for the delivery and presentation phases. The SDK-side enum must stay consistent with these.
 class AuthKitErrorCodes {
   AuthKitErrorCodes._();
 
-  /// 本机网关不可达（由 SDK 侧根据连接失败判定）。
+  /// The local gateway is unreachable (determined by the SDK from a connection failure).
   static const String desktopNotRunning = 'desktop_not_running';
 
-  /// 网关在运行，但 Desktop 尚未注册授权处理器（UI 未就绪）。
+  /// The gateway is running but Desktop has not registered an authorization handler yet (UI not ready).
   static const String desktopNotReady = 'desktop_not_ready';
 
-  /// Desktop 未登录 AgentOS 账号。
+  /// Desktop is not logged in to an AgentOS account.
   static const String desktopNotLoggedIn = 'desktop_not_logged_in';
 
-  /// `launchUri` 不合法（scheme/host 不符或缺少 request_id）。
+  /// The `launchUri` is invalid (scheme/host mismatch or missing request_id).
   static const String invalidLaunchUri = 'invalid_launch_uri';
 
-  /// 授权请求已过期。
+  /// The authorization request has expired.
   static const String authorizationExpired = 'authorization_expired';
 
-  /// 授权请求不存在或已被处理。
+  /// The authorization request does not exist or has already been handled.
   static const String authorizationNotFound = 'authorization_not_found';
 
-  /// 无法访问 AgentOS Server。
+  /// The AgentOS Server cannot be reached.
   static const String serverUnavailable = 'server_unavailable';
 
-  /// 投递通道失败。
+  /// The delivery channel failed.
   static const String deliveryFailed = 'delivery_failed';
 
-  /// 等待本机交互超时。
+  /// Timed out waiting for the local interaction.
   static const String timeout = 'timeout';
 }
 
-/// `agentos://oauth2/authorize?request_id=...` 的解析与校验。
+/// Parsing and validation of `agentos://oauth2/authorize?request_id=...`.
 ///
-/// Desktop 与网关共用同一实现，避免两处校验规则漂移。合法性只看 scheme /
-/// host / path / `request_id` 是否存在，`request_id` 本身按不透明值处理。
+/// Desktop and the gateway share one implementation so that the validation rules in the two places cannot drift apart. Validity only depends on whether scheme /
+/// host / path / `request_id` are present; `request_id` itself is treated as an opaque value.
 class AuthKitLaunchUri {
   const AuthKitLaunchUri({
     required this.raw,
@@ -219,7 +219,7 @@ class AuthKitLaunchUri {
   final String raw;
   final String requestId;
 
-  /// 解析失败返回 null（非法 scheme/host/path 或缺少 `request_id`）。
+  /// Returns null on parse failure (invalid scheme/host/path or missing `request_id`).
   static AuthKitLaunchUri? tryParse(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;

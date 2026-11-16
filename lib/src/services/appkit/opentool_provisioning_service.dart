@@ -156,7 +156,7 @@ class OpenToolProvisioningService implements OpenToolProvisioner {
             break;
           }
         } catch (_) {
-          // 超时或其他异常视为该 tool 未就绪，继续检查下一个
+          // A timeout or other exception means the tool is not ready; continue checking the next one
         }
       }
 

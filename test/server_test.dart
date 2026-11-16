@@ -528,7 +528,7 @@ void main() {
 
       final embedding = byId['bge-large-zh-v1.5-q8_0']!;
       expect(embedding['task'], 'embedding');
-      // 非 chat 模型不生成文本，即使有 contextWindowSize 也不返回 maxOutputTokens。
+      // A non-chat model does not generate text, so maxOutputTokens is not returned even if contextWindowSize is present.
       expect(embedding['contextWindowSize'], 4096);
       expect(embedding.containsKey('maxOutputTokens'), isFalse);
 
@@ -545,7 +545,7 @@ void main() {
       expect(platform['isRemote'], isTrue);
       expect(platform['isCustom'], isFalse);
       expect(platform['source'], 'platform');
-      // chat 模型：有 contextWindowSize 而未设置 maxOutputTokens 时取同值。
+      // Chat model: when contextWindowSize is present and maxOutputTokens is not set, it takes the same value.
       expect(platform['contextWindowSize'], 64000);
       expect(platform['maxOutputTokens'], 64000);
       expect(platform.containsKey('isAppModel'), isFalse);

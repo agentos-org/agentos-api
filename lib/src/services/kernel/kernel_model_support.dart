@@ -5,7 +5,7 @@ import '../../locator.dart';
 const Set<String> _nonTextInferenceModelDenylist = {
   'embedding',
   'llm_embedding',
-  // 决策模型只回答打分题，不生成文本，不能同步给 Kernel 作为文本推理模型。
+  // A decision model only answers scoring questions and does not generate text, so it cannot be synced to Kernel as a text inference model.
   'decision',
   'llm_decision',
   'text_to_speech',

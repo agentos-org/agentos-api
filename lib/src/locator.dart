@@ -68,17 +68,17 @@ class AppInfo {
   };
 }
 
-/// 模型的来源/归属分类（互斥，单一取值）。
+/// Source/ownership classification of a model (mutually exclusive, a single value).
 ///
-/// 用一个显式枚举取代 `isRemote` / `isCustom` / `isAppModel` 三个布尔值的
-/// 隐式组合，使外部使用端无需各自推导分类：
+/// An explicit enum replaces the implicit combination of the three booleans `isRemote` / `isCustom` / `isAppModel`,
+/// so external consumers do not each have to derive the classification:
 ///
-/// - [local]：在本机运行（本地内置/导入模型）；
-/// - [platform]：AgentOS 平台下发的远端模型；
-/// - [custom]：用户自行配置的远端模型；
-/// - [app]：由第三方应用通过应用模型注册 API 注册的模型。
+/// - [local]: runs on this machine (built-in/imported local models);
+/// - [platform]: remote models delivered by the AgentOS platform;
+/// - [custom]: remote models configured by the user;
+/// - [app]: models registered by third-party apps through the app model registration API.
 ///
-/// 运行位置（本机/云端）是次要信息，不再混入分类名称。
+/// The run location (local/cloud) is secondary information and is no longer mixed into the classification name.
 enum LlmModelSource {
   local('local'),
   platform('platform'),
@@ -87,10 +87,10 @@ enum LlmModelSource {
 
   const LlmModelSource(this.wireName);
 
-  /// 对外下发的 wire 取值（`local` / `platform` / `custom` / `app`）。
+  /// The wire value sent outward (`local` / `platform` / `custom` / `app`).
   final String wireName;
 
-  /// 按 wire 取值解析；未知或为空时返回 null。
+  /// Parse by wire value; returns null when unknown or empty.
   static LlmModelSource? tryParse(String? value) {
     if (value == null) return null;
     for (final source in LlmModelSource.values) {
@@ -281,12 +281,12 @@ class LlmModelInfo {
   /// Whether this model is a remote model with its own endpoint.
   bool get isRemote => baseUrl != null && baseUrl!.isNotEmpty;
 
-  /// 模型的来源分类（互斥），由现有布尔字段按固定优先级推导：
+  /// Source classification of a model (mutually exclusive), derived from the existing boolean fields in a fixed priority:
   ///
-  /// 1. [isAppModel] → [LlmModelSource.app]（应用模型即使没有 baseUrl 也归应用）；
-  /// 2. 非 [isRemote] → [LlmModelSource.local]；
-  /// 3. [isCustom] → [LlmModelSource.custom]；
-  /// 4. 其余 → [LlmModelSource.platform]。
+  /// 1. [isAppModel] -> [LlmModelSource.app] (an app model belongs to the app even without a baseUrl);
+  /// 2. not [isRemote] -> [LlmModelSource.local];
+  /// 3. [isCustom] -> [LlmModelSource.custom];
+  /// 4. otherwise -> [LlmModelSource.platform].
   LlmModelSource get source {
     if (isAppModel) return LlmModelSource.app;
     if (!isRemote) return LlmModelSource.local;

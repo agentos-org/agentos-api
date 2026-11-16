@@ -11,7 +11,7 @@ import '../../services/modelkit/model_client.dart';
 import '../../services/modelkit/model_list_guard.dart';
 import '../../services/appkit/appkit_service.dart';
 
-/// App model 写接口的请求错误：携带 HTTP 状态码，由各 handler 统一转成 JSON 响应。
+/// Request error of the app model write APIs: carries an HTTP status code, which each handler converts uniformly into a JSON response.
 class _AppModelRequestException implements Exception {
   const _AppModelRequestException(this.status, this.message);
 
@@ -34,9 +34,9 @@ class ModelKitController {
   /// [kernelFuture] Future that resolves to KernelService for metrics tracking.
   /// [client] Optional [ModelClient] instance (created automatically if not
   /// provided).
-  /// [appKitService] 用于把 Bearer token 解析为调用方 bundleId，
-  /// `/app-models` 的写接口依赖它校验调用方身份与模型归属；缺省时这些写接口
-  /// 一律拒绝（fail closed）。
+  /// [appKitService] is used to resolve the Bearer token to the caller's bundleId;
+  /// the `/app-models` write APIs depend on it to verify the caller's identity and model ownership; when it is missing these write APIs
+  /// reject everything (fail closed).
   ModelKitController({
     required Future<KernelService?> kernelFuture,
     ModelClient? client,
@@ -47,11 +47,11 @@ class ModelKitController {
   final ModelClient _client;
   final AppKitService? _appKitService;
 
-  /// App model 写操作的串行化队尾。
+  /// Tail of the serialization queue for app model writes.
   ///
-  /// 存储层 `appModels` 读取与 `addAppModel`/`updateAppModel` 之间没有原子性，
-  /// 并发的同 id 注册会出现“都读到不存在 → 都追加”的重复条目，因此写操作
-  /// 必须在同一个 controller 内排队执行。
+  /// Reading `appModels` from the storage layer and `addAppModel`/`updateAppModel` are not atomic,
+  /// so concurrent registrations with the same id could "both read nothing -> both append" and create duplicates; therefore write operations
+  /// must be queued inside the same controller.
   Future<void> _appModelWriteTail = Future<void>.value();
 
   /// Backing client (exposed for compatibility shims).
@@ -136,13 +136,12 @@ class ModelKitController {
           },
           if (model.contextWindowSize != null)
             'contextWindowSize': model.contextWindowSize,
-          // contextWindowSize 非空时 maxOutputTokens 一定有值（未设置则取同值）。
           if (model.effectiveMaxOutputTokens != null)
             'maxOutputTokens': model.effectiveMaxOutputTokens,
           'isRemote': model.isRemote,
           'isCustom': model.isCustom,
-          // 互斥的来源分类：local / platform / custom / app。
-          // 使用端应优先读取它，而不是自行用上面的布尔值推导。
+          // Mutually exclusive source classification: local / platform / custom / app.
+          // Consumers should read it first instead of deriving it from the booleans above.
           'source': model.source.wireName,
           if (model.isAppModel) 'isAppModel': true,
           if (model.appBundleId != null) 'appBundleId': model.appBundleId,
@@ -181,8 +180,8 @@ class ModelKitController {
         chatModels.add(model);
       }
 
-      // 菜单标签（`alias (name)` / `name`）在列表内不唯一时，冲突项回退为真实 id，
-      // 否则客户端回传标签后只能命中列表里的第一个，其余模型无法被精确寻址。
+      // When a menu label (`alias (name)` / `name`) is not unique in the list, the conflicting entries fall back to their real id,
+      // otherwise a client sending the label back could only hit the first entry in the list and the other models could not be addressed precisely.
       final menuIds = resolveMenuIds(
         models: chatModels,
         labels: [for (final model in chatModels) _menuModelLabel(model)],
@@ -285,7 +284,7 @@ class ModelKitController {
       case ModelTask.tts:
         return const ['audio'];
       case ModelTask.decision:
-        // 与 llama.cpp `/v1/models` 的 architecture.output_modalities 保持一致。
+        // Kept consistent with architecture.output_modalities of llama.cpp `/v1/models`.
         return const ['decisions'];
     }
   }
@@ -434,7 +433,7 @@ class ModelKitController {
   // App model registration API
   // ===========================================================================
 
-  /// 列出所有第三方应用注册的模型
+  /// List the models registered by all third-party apps
   Future<Response> _listAppModels(Request request) async {
     try {
       final models = _getAppModelsFromStore();
@@ -447,19 +446,19 @@ class ModelKitController {
     }
   }
 
-  /// 第三方应用注册模型
+  /// Third-party app registers a model
   ///
-  /// 需要 AppKit Bearer token。模型归属于 token 对应的 bundleId：
-  /// - body 中的 `appBundleId` 可省略；若提供则必须与 token 一致，否则 403；
-  ///   token 对应的 bundleId 必须符合 `[A-Za-z0-9._-]{1,128}`，否则 400；
-  /// - 模型 id 由网关用 `bundleId + name` 生成 12 位 hashid（见 [AppModelId.generate]），
-  ///   并在响应的 `id` 里返回。这个 hashid 同时是 `/modelkit/models` 里的 `id`，
-  ///   也是后续 PUT / DELETE / toggle 用来维护该模型的 id；
-  /// - 默认同一应用注册的模型 name 互不相同：注册即按 (bundleId, name) upsert——
-  ///   本 bundle 下已有同名模型 → 按“整体替换”更新（保留启用/禁用状态与原 id），
-  ///   响应带 `updated: true`，重复注册是幂等的；
-  /// - 新 name 对应的 hashid 已被占用（本应用里某个后来改过名的模型沿用着它，
-  ///   或极小概率的跨应用 hash 碰撞）→ 409，不会静默覆盖别的模型。
+  /// Requires an AppKit Bearer token. The model belongs to the bundleId that the token maps to:
+  /// - `appBundleId` in the body may be omitted; if provided it must match the token, otherwise 403;
+  ///   the bundleId that the token maps to must match `[A-Za-z0-9._-]{1,128}`, otherwise 400;
+  /// - the model id is a 12-character hashid generated by the gateway from `bundleId + name` (see [AppModelId.generate]),
+  ///   and returned in the `id` of the response. This hashid is also the `id` in `/modelkit/models`,
+  ///   and the id used by later PUT / DELETE / toggle calls to maintain the model;
+  /// - by default the model names registered by one app are distinct: registration upserts by (bundleId, name) -
+  ///   if a model with the same name already exists under this bundle -> it is updated as a "full replacement" (keeping the enabled/disabled state and the original id),
+  ///   and the response carries `updated: true`, so repeated registration is idempotent;
+  /// - if the hashid of a new name is already taken (by a model of this app that was renamed later and kept it,
+  ///   or, with very small probability, a cross-app hash collision) -> 409, another model is never overwritten silently.
   Future<Response> _registerAppModel(Request request) async {
     try {
       final callerBundleId = _requireCallerBundleId(request);
@@ -486,14 +485,14 @@ class ModelKitController {
           );
         }
 
-        // 同一应用下 name 唯一：同名即同一个模型，沿用它的 id 做整体替换。
+        // Names are unique within one app: the same name means the same model, so it keeps its id and is fully replaced.
         final existing = _findAppModelByName(store, callerBundleId, name);
         final String id;
         if (existing != null) {
           id = existing.id;
         } else {
           id = AppModelId.generate(bundleId: callerBundleId, name: name);
-          // 新 name 的 hashid 已被别的模型占用：拒绝，避免覆盖。
+          // The hashid of the new name is already taken by another model: reject it to avoid overwriting.
           final holder = _findAppModelById(store, id);
           if (holder != null) {
             throw _AppModelRequestException(
@@ -570,12 +569,12 @@ class ModelKitController {
     }
   }
 
-  /// 更新应用模型（部分更新）
+  /// Update an app model (partial update)
   ///
-  /// `id` 是注册时返回的 hashid：只在调用方自己的模型里查找，找不到 → 404
-  /// （别的应用的模型对调用方不可见）。改名（`name`）不会改变 `id`。
-  /// `appBundleId` 不可变更；`task` 变更时未显式给出的 input/output/capabilities
-  /// 会按新任务的默认值重置，避免遗留旧任务（如 chat）的模态与能力。
+  /// `id` is the hashid returned at registration: lookup is limited to the caller's own models, not found -> 404
+  /// (models of other apps are invisible to the caller). Renaming (`name`) does not change `id`.
+  /// `appBundleId` cannot be changed; when `task` changes, any input/output/capabilities that are not given explicitly
+  /// are reset to the new task's defaults, so modalities and capabilities of the old task (e.g. chat) do not linger.
   Future<Response> _updateAppModel(Request request, String id) async {
     try {
       final callerBundleId = _requireCallerBundleId(request);
@@ -626,8 +625,8 @@ class ModelKitController {
               (taskChanged ? null : existing.reasoning),
         );
 
-        // 改名时同样不能与本应用下其他模型同名（同一应用内 name 唯一）。
-        // 改名不会改变 id：id 是注册时分配的稳定句柄。
+        // A rename also must not collide with another model of the same app (name is unique within an app).
+        // A rename does not change the id: the id is a stable handle assigned at registration.
         final name = _nonEmptyOr(_optionalString(body, 'name'), existing.name);
         if (name != existing.name) {
           _requireUniqueNameInApp(
@@ -638,7 +637,7 @@ class ModelKitController {
           );
         }
 
-        // apiKey 仅在显式给出非空值时覆盖，避免 PUT 误清除已保存的密钥。
+        // apiKey is overwritten only when a non-empty value is given explicitly, so a PUT cannot wipe a saved key by mistake.
         final newKey = _optionalString(body, 'apiKey') ?? '';
 
         final updated = AppModelData(
@@ -683,7 +682,7 @@ class ModelKitController {
     }
   }
 
-  /// 第三方应用注销模型（`id` 是注册时返回的 hashid，找不到 → 404）
+  /// Third-party app unregisters a model (`id` is the hashid returned at registration, not found -> 404)
   Future<Response> _unregisterAppModel(Request request, String id) async {
     try {
       final callerBundleId = _requireCallerBundleId(request);
@@ -703,7 +702,7 @@ class ModelKitController {
     }
   }
 
-  /// 切换应用模型的禁用状态（`id` 是注册时返回的 hashid，找不到 → 404）
+  /// Toggle the disabled state of an app model (`id` is the hashid returned at registration, not found -> 404)
   Future<Response> _toggleAppModel(Request request, String id) async {
     try {
       final callerBundleId = _requireCallerBundleId(request);
@@ -735,7 +734,7 @@ class ModelKitController {
     return _appModelStore?.appModels ?? const [];
   }
 
-  /// 按 hashid 查找 [bundleId] 名下的应用模型（别的应用的模型视为不存在）。
+  /// Look up an app model of [bundleId] by hashid (models of other apps are treated as non-existent).
   static AppModelData? _findAppModel(
     AppModelStore store,
     String bundleId,
@@ -747,7 +746,7 @@ class ModelKitController {
     return null;
   }
 
-  /// 按 hashid 查找应用模型，不限定归属（hashid 是网关全局唯一的）。
+  /// Look up an app model by hashid without restricting ownership (the hashid is globally unique in the gateway).
   static AppModelData? _findAppModelById(AppModelStore store, String id) {
     for (final model in store.appModels) {
       if (model.id == id) return model;
@@ -755,7 +754,7 @@ class ModelKitController {
     return null;
   }
 
-  /// 在 [bundleId] 名下按 name 查找应用模型（同一应用内 name 视为唯一）。
+  /// Look up an app model of [bundleId] by name (name is treated as unique within one app).
   static AppModelData? _findAppModelByName(
     AppModelStore store,
     String bundleId,
@@ -769,9 +768,9 @@ class ModelKitController {
 
   // --- App model write: auth / validation / normalization ---
 
-  /// 通过 `Authorization: Bearer <AppKit token>` 解析调用方 bundleId。
+  /// Resolve the caller's bundleId via `Authorization: Bearer <AppKit token>`.
   ///
-  /// token 缺失、无效，或网关未接入 [AppKitService] 时抛出 401（fail closed）。
+  /// Throws 401 when the token is missing or invalid, or the gateway is not wired to [AppKitService] (fail closed).
   String _requireCallerBundleId(Request request) {
     final service = _appKitService;
     final token = extractBearerToken(request);
@@ -787,8 +786,8 @@ class ModelKitController {
     return bundleId;
   }
 
-  /// 当前网关的 locator 不支持 app model 持久化时抛出 501，
-  /// 避免写接口“假成功”但实际什么都没保存。
+  /// Throws 501 when the current gateway's locator does not support app model persistence,
+  /// so a write API never "succeeds" while actually saving nothing.
   AppModelStore _requireAppModelStore() {
     final store = _appModelStore;
     if (store == null) {
@@ -800,9 +799,9 @@ class ModelKitController {
     return store;
   }
 
-  /// 取出调用方 bundle（[callerBundleId]）名下 hashid 为 [id] 的模型；
-  /// 找不到 → 404。别的应用的模型对调用方不可见，
-  /// 因此不存在“修改了别人的模型”的路径，也就不再需要 403。
+  /// Fetch the model with hashid [id] under the caller's bundle ([callerBundleId]);
+  /// not found -> 404. Models of other apps are invisible to the caller,
+  /// so there is no path that "modifies someone else's model", and 403 is no longer needed.
   static AppModelData _requireOwnedAppModel(
     AppModelStore store,
     String id,
@@ -815,14 +814,14 @@ class ModelKitController {
     return existing;
   }
 
-  /// 同一个应用（[bundleId]）下不允许存在同名模型：若已有 id 不为 [excludeId]、
-  /// 但 name 相同的模型，抛出 409。
+  /// Models with the same name must not exist under the same app ([bundleId]): if there is a model whose id is not [excludeId]
+  /// but whose name is the same, throws 409.
   ///
-  /// - 仅限同一 bundle 内唯一，不同应用之间允许同名；
-  /// - 已禁用的模型仍占用名称；
-  /// - name 按 trim 后精确匹配（区分大小写），与 `id` 的比较方式一致。
+  /// - uniqueness is only within the same bundle; different apps may use the same name;
+  /// - disabled models still occupy their name;
+  /// - name is matched exactly after trim (case-sensitive), consistent with how `id` is compared.
   ///
-  /// 必须在 [_serializeAppModelWrite] 的串行区内调用，才能与随后的写入构成原子操作。
+  /// Must be called inside the serialized section of [_serializeAppModelWrite] so that it forms an atomic operation with the write that follows.
   static void _requireUniqueNameInApp(
     AppModelStore store, {
     required String bundleId,
@@ -842,10 +841,10 @@ class ModelKitController {
     }
   }
 
-  /// 串行执行 app model 写操作（见 [_appModelWriteTail]）。
+  /// Run app model write operations serially (see [_appModelWriteTail]).
   Future<T> _serializeAppModelWrite<T>(Future<T> Function() action) {
     final run = _appModelWriteTail.then((_) => action());
-    // 队尾吞掉异常，避免一次失败阻塞后续写入。
+    // The queue tail swallows exceptions so that one failure does not block later writes.
     _appModelWriteTail = run.then<void>((_) {}, onError: (Object _) {});
     return run;
   }
@@ -857,7 +856,7 @@ class ModelKitController {
     }
     final Object? decoded;
     try {
-      // 必须按 UTF-8 解码：String.fromCharCodes 会把中文 appName/description 解成乱码。
+      // Must decode as UTF-8: String.fromCharCodes would garble Chinese appName/description.
       decoded = jsonDecode(utf8.decode(bytes));
     } on FormatException {
       throw const _AppModelRequestException(400, 'invalid json body');
@@ -879,7 +878,7 @@ class ModelKitController {
     headers: const {'content-type': 'application/json'},
   );
 
-  /// 读取可选字符串字段（已 trim）；缺失返回 null，类型不符抛 400。
+  /// Read an optional string field (trimmed); returns null when missing, throws 400 on a type mismatch.
   static String? _optionalString(Map<String, dynamic> body, String key) {
     final value = body[key];
     if (value == null) return null;
@@ -889,7 +888,7 @@ class ModelKitController {
     return value.trim();
   }
 
-  /// 读取可选整数字段；缺失返回 null，类型不符抛 400。
+  /// Read an optional integer field; returns null when missing, throws 400 on a type mismatch.
   static int? _optionalInt(Map<String, dynamic> body, String key) {
     final value = body[key];
     if (value == null) return null;
@@ -899,7 +898,7 @@ class ModelKitController {
     return value.toInt();
   }
 
-  /// 读取可选 `capabilities` 对象；缺失返回 null，类型不符抛 400。
+  /// Read the optional `capabilities` object; returns null when missing, throws 400 on a type mismatch.
   static Map<String, dynamic>? _capabilitiesField(Map<String, dynamic> body) {
     final value = body['capabilities'];
     if (value == null) return null;
@@ -912,7 +911,7 @@ class ModelKitController {
     return value;
   }
 
-  /// 读取 `capabilities` 中的布尔项；缺失返回 null，类型不符抛 400。
+  /// Read a boolean item of `capabilities`; returns null when missing, throws 400 on a type mismatch.
   static bool? _optionalBool(Map<String, dynamic>? capabilities, String key) {
     final value = capabilities?[key];
     if (value == null) return null;
@@ -925,7 +924,7 @@ class ModelKitController {
     return value;
   }
 
-  /// 读取可选模态数组（小写、去空、去重）；缺失返回 null，类型不符抛 400。
+  /// Read an optional modality array (lower-cased, empties removed, de-duplicated); returns null when missing, throws 400 on a type mismatch.
   static List<String>? _optionalModalities(
     Map<String, dynamic> body,
     String key,
@@ -949,11 +948,11 @@ class ModelKitController {
   static String _nonEmptyOr(String? value, String fallback) =>
       (value == null || value.isEmpty) ? fallback : value;
 
-  /// 严格解析注册/更新请求中的 `task`。
+  /// Strictly parse `task` in a register/update request.
   ///
-  /// 接受 `chat` / `embedding` / `asr` / `tts` / `decision`（以及 decision 的别名
-  /// `systemone`、`llm_decision`），大小写不敏感；缺失或为空时用 [fallback]；
-  /// 其余值抛 400，而不是像以前那样静默当成 chat。
+  /// Accepts `chat` / `embedding` / `asr` / `tts` / `decision` (and the aliases of decision
+  /// `systemone`, `llm_decision`), case-insensitive; uses [fallback] when missing or empty;
+  /// any other value throws 400 instead of being silently treated as chat as before.
   static ModelTask _resolveRegisteredTask(
     Object? raw, {
     required ModelTask fallback,
@@ -977,12 +976,12 @@ class ModelKitController {
     );
   }
 
-  /// 归一化输入模态。
+  /// Normalize the input modalities.
   ///
-  /// - decision：输入只允许 `text`（可选 `image` 作多模态）；`decisions` 属于
-  ///   输出，不允许作为输入；缺省为 `[text]`。
-  /// - 其他任务：保留调用方给出的值但剔除 `decisions`（它只属于 decision 的输出），
-  ///   为空时取 [_defaultInputs]。
+  /// - decision: only `text` is allowed as input (`image` optionally for multimodal); `decisions` belongs to the
+  ///   output and is not allowed as input; defaults to `[text]`.
+  /// - other tasks: keep the values given by the caller but drop `decisions` (it only belongs to the output of decision),
+  ///   and use [_defaultInputs] when empty.
   static List<String> _normalizeInputModalities(
     ModelTask task,
     List<String> requested,
@@ -998,8 +997,8 @@ class ModelKitController {
     return kept.isEmpty ? _defaultInputs(task) : kept;
   }
 
-  /// 归一化输出模态：decision 固定为 `[decisions]`；其他任务保留调用方给出的值但
-  /// 剔除 `decisions`，为空时取 [_defaultOutputs]。
+  /// Normalize the output modalities: decision is fixed to `[decisions]`; other tasks keep the values given by the caller but
+  /// drop `decisions`, and use [_defaultOutputs] when empty.
   static List<String> _normalizeOutputModalities(
     ModelTask task,
     List<String> requested,
@@ -1009,11 +1008,11 @@ class ModelKitController {
     return kept.isEmpty ? _defaultOutputs(task) : kept;
   }
 
-  /// 归一化能力位。
+  /// Normalize the capability flags.
   ///
-  /// decision（`/v1/systemone`）既不流式、也不支持工具调用和推理，无论调用方
-  /// 传什么都强制为 false；其他任务沿用历史默认（stream/reasoning 默认 true，
-  /// tool_call 默认 false）。
+  /// decision (`/v1/systemone`) neither streams nor supports tool calls or reasoning, so these are forced to false whatever
+  /// the caller passes; other tasks keep the historical defaults (stream/reasoning default to true,
+  /// tool_call defaults to false).
   static ({bool stream, bool toolCall, bool reasoning}) _normalizeCapabilities(
     ModelTask task, {
     bool? stream,

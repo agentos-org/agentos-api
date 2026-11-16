@@ -617,7 +617,7 @@ class ModelClient {
         if (totalTokens is int) return totalTokens;
         final completionTokens = usage['completion_tokens'];
         if (completionTokens is int) return completionTokens;
-        // 决策模型（/v1/systemone）的 usage 使用 input_tokens / output_tokens。
+        // The usage of the decision model (/v1/systemone) uses input_tokens / output_tokens.
         final inputTokens = usage['input_tokens'];
         final outputTokens = usage['output_tokens'];
         if (inputTokens is int) {

@@ -1,6 +1,6 @@
 import '../../locator.dart';
 
-/// 装配期发现的 id 冲突：[dropped] 因与 [kept] 的 id 相同而被排除出路由。
+/// An id conflict found during assembly: [dropped] is excluded from routing because it has the same id as [kept].
 class ModelIdConflict {
   const ModelIdConflict({
     required this.id,
@@ -8,32 +8,32 @@ class ModelIdConflict {
     required this.dropped,
   });
 
-  /// 冲突的 id。
+  /// The conflicting id.
   final String id;
 
-  /// 保留的模型。
+  /// The model that is kept.
   final LlmModelInfo kept;
 
-  /// 被丢弃的模型。
+  /// The model that is dropped.
   final LlmModelInfo dropped;
 }
 
-/// [dedupeModelsById] 的结果。
+/// Result of [dedupeModelsById].
 class ModelListDedupResult {
   const ModelListDedupResult({required this.models, required this.conflicts});
 
-  /// 去重后的模型列表，保持输入的相对顺序。
+  /// The de-duplicated model list, keeping the relative order of the input.
   final List<LlmModelInfo> models;
 
-  /// 被丢弃的重复项；没有冲突时为空。
+  /// The duplicates that were dropped; empty when there are no conflicts.
   final List<ModelIdConflict> conflicts;
 }
 
-/// 按 id 对模型列表去重：同一个 id 只保留一个，其余排除出路由。
+/// De-duplicate a model list by id: only one model is kept per id and the rest are excluded from routing.
 ///
-/// 保留规则：第一方模型（本地 / 平台 / 自定义）优先于应用模型；同一层级内取列表中先出现的。
-/// 这样应用模型即使与第一方模型 id 相同，也只会被丢弃，而不是反过来遮蔽第一方模型，
-/// 或者在路由里静默地“先到先得”。空 id 不参与去重。
+/// Keep rule: first-party models (local / platform / custom) take priority over app models; within the same tier the one appearing first in the list wins.
+/// This way an app model with the same id as a first-party model is only dropped, rather than shadowing the first-party model
+/// or silently being "first come, first served" in routing. Empty ids do not take part in de-duplication.
 ModelListDedupResult dedupeModelsById(List<LlmModelInfo> models) {
   final winners = <String, LlmModelInfo>{};
   for (final model in models) {
@@ -64,11 +64,11 @@ ModelListDedupResult dedupeModelsById(List<LlmModelInfo> models) {
   return ModelListDedupResult(models: kept, conflicts: conflicts);
 }
 
-/// 为 OpenAI 兼容的模型列表（`/modelkit/chat/models`）确定每个模型最终输出的 `id`。
+/// Determine the final `id` to output for each model in the OpenAI-compatible model list (`/modelkit/chat/models`).
 ///
-/// [labels] 与 [models] 一一对应，是各模型的菜单标签（`alias (name)` / `name`，可为 null）。
-/// 标签在整个列表内唯一时输出标签；标签缺失，或与其他模型的标签冲突时，
-/// 冲突项都回退为真实 id（真实 id 在列表内唯一，客户端一定能精确寻址）。
+/// [labels] corresponds one-to-one with [models] and holds each model's menu label (`alias (name)` / `name`, may be null).
+/// When a label is unique within the whole list the label is output; when a label is missing or conflicts with another model's label,
+/// all conflicting entries fall back to their real id (the real id is unique within the list, so the client can always address it precisely).
 List<String> resolveMenuIds({
   required List<LlmModelInfo> models,
   required List<String?> labels,
