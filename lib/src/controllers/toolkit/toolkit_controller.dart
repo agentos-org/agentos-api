@@ -50,7 +50,6 @@ class ToolKitController {
       requestLogger.warning('ToolKit: invalid bearer token.');
       return unauthorizedResponse();
     }
-    final daemon = await _proxy(request, path: '/list');
     final provider = _appToolProvider;
     if (provider == null ||
         !AppOpenToolHttpAdapter.allowsRequest(
@@ -58,8 +57,26 @@ class ToolKitController {
           request,
           internalCaller: _isInternalToolCaller(request),
         )) {
-      return daemon;
+      return _proxy(request, path: '/list');
     }
+
+    // Query independent sources concurrently. A daemon which accepts the
+    // connection but never replies must not hide healthy App capabilities.
+    final daemonFuture = _proxy(request, path: '/list').timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => Response(503, body: 'OpenTool daemon unavailable.'),
+    );
+    final appFuture = () async {
+      try {
+        final tools = await provider
+            .listTools(all: request.url.queryParameters['all'] == '1')
+            .timeout(const Duration(seconds: 2));
+        return (tools, true);
+      } on Object {
+        return (<Map<String, Object?>>[], false);
+      }
+    }();
+    final daemon = await daemonFuture;
 
     final daemonBody = await daemon.read().expand((chunk) => chunk).toList();
     List<Object?> daemonTools = const [];
@@ -69,17 +86,7 @@ class ToolKitController {
     } on Object {
       // Keep App-owned tools discoverable while the OpenTool daemon is down.
     }
-    List<Map<String, Object?>> appTools = const [];
-    var appSourceAvailable = false;
-    try {
-      appTools = await provider.listTools(
-        all: request.url.queryParameters['all'] == '1',
-      );
-      appSourceAvailable = true;
-    } on Object {
-      // The daemon remains an independent source; an App provider outage must
-      // not hide its tools.
-    }
+    final (appTools, appSourceAvailable) = await appFuture;
     if (daemon.statusCode < 200 || daemon.statusCode >= 300) {
       // A successful empty App source is authoritative too. Consumers must
       // discard disconnected Apps even if the independent daemon is down.

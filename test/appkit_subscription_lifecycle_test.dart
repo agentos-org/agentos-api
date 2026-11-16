@@ -3,11 +3,111 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:agentos_api/agentos_api.dart';
+import 'package:agentos_kernel/agentos_kernel.dart' show KernelService;
+import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
 
+class _StatusLocator extends DefaultServiceLocator {
+  _StatusLocator(this.statuses);
+  final Stream<ServiceStatusEvent> statuses;
+  @override
+  Stream<ServiceStatusEvent> get serviceStatusStream => statuses;
+}
+
 void main() {
+  test('closing a Gateway also disposes its OpenTool tracker', () async {
+    final cancelled = Completer<void>();
+    final statuses = StreamController<ServiceStatusEvent>.broadcast(
+      onCancel: () => cancelled.complete(),
+    );
+    late AppKitService appKit;
+    createGatewayHandler(
+      serviceLocator: _StatusLocator(statuses.stream),
+      kernelFuture: Future<KernelService?>.value(null),
+      liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:1'),
+      enableLogging: false,
+      onAppKitReady: (service) => appKit = service,
+    );
+    expect(statuses.hasListener, isTrue);
+    appKit.closeSubscriptions();
+    await appKit.subscriptionCleanup;
+    await cancelled.future.timeout(const Duration(seconds: 2));
+    expect(statuses.hasListener, isFalse);
+    await statuses.close();
+  });
+
+  test(
+    'a recreated Gateway restores the host-only Harness credential',
+    () async {
+      final services = <AppKitService>[];
+      String? token;
+      void build({String? previous}) {
+        createGatewayHandler(
+          serviceLocator: DefaultServiceLocator(),
+          kernelFuture: Future<KernelService?>.value(null),
+          liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:1'),
+          harnessKitClient: HarnessKitClient(
+            baseUri: Uri.parse('http://127.0.0.1:1'),
+            internalBearerToken: 'sidecar-test',
+          ),
+          internalHarnessToolToken: previous,
+          onHarnessKitReady: (value) => token = value,
+          onAppKitReady: services.add,
+          enableLogging: false,
+        );
+      }
+
+      build();
+      final original = token!;
+      services.first.closeSubscriptions();
+      await services.first.subscriptionCleanup;
+      build(previous: original);
+      expect(token, original);
+      expect(services.last.isInternalToolToken(original), isTrue);
+      final forged = services.last
+          .registerBundle(AppBundleDto(bundleId: defaultHarnessKitBundleId))
+          .token;
+      expect(services.last.isInternalToolToken(forged), isFalse);
+      services.last.closeSubscriptions();
+      await services.last.subscriptionCleanup;
+    },
+  );
+  test(
+    'host can restore its internal credential after gateway replacement',
+    () {
+      final first = AppKitService();
+      final token = first
+          .registerInternalToolClient(
+            AppBundleDto(bundleId: 'com.example.harness'),
+          )
+          .token;
+      first.closeSubscriptions();
+      final second = AppKitService();
+      final restored = second
+          .registerInternalToolClient(
+            AppBundleDto(bundleId: 'com.example.harness'),
+            token: token,
+          )
+          .token;
+      final forged = second
+          .registerBundle(AppBundleDto(bundleId: 'com.example.harness'))
+          .token;
+      expect(restored, token);
+      expect(second.isInternalToolToken(token), isTrue);
+      expect(second.isInternalToolToken(forged), isFalse);
+      expect(
+        () => second.registerInternalToolClient(
+          AppBundleDto(bundleId: 'com.example.other'),
+          token: 'predictable',
+        ),
+        throwsArgumentError,
+      );
+      second.closeSubscriptions();
+    },
+  );
+
   test(
     'subscription and binding generations protect the current session',
     () async {

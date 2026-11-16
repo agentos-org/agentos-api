@@ -65,6 +65,8 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
   bool _checking = false;
   bool _recheckRequested = false;
   bool _disposed = false;
+  bool _lastAppToolsLocalOnly = false;
+  bool _lastAppToolsInternalOnly = false;
 
   @override
   int replaceBundleDeclarations(
@@ -296,7 +298,27 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
 
   Future<void> _publishSubscribedAppToolChanges() async {
     final provider = _serviceLocator.appOpenToolProvider;
-    if (provider == null) return;
+    if (provider == null) {
+      // A removed host provider is an authoritative removal, not a transient
+      // failure. Preserve its old access policy when publishing withdrawal.
+      for (final entry in _observedTools.entries.toList()) {
+        if (entry.value.source != 'app') continue;
+        _observedTools.remove(entry.key);
+        if (entry.value.status != 'available') continue;
+        _publishSubscribedToolEvent(
+          toolId: entry.key,
+          data: entry.value.data,
+          type: AppEventType.toolkitToolUnavailable,
+          status: 'unavailable',
+          reason: 'removed',
+          localOnly: _lastAppToolsLocalOnly,
+          internalOnly: _lastAppToolsInternalOnly,
+        );
+      }
+      return;
+    }
+    _lastAppToolsLocalOnly = provider.loopbackOnly;
+    _lastAppToolsInternalOnly = provider.internalOnly;
     final subscribers = _toolEventSubscribers.values
         .where(
           (subscription) =>
@@ -370,7 +392,9 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
       final reason = previous == null
           ? (ready ? 'registered' : 'notReady')
           : previous.status == nextStatus
-          ? null
+          ? (ready && previous.data['schemaRevision'] != tool['schemaRevision']
+                ? 'functionsChanged'
+                : null)
           : (ready ? 'recovered' : 'stopped');
       _observedTools[toolId] = _ObservedTool(
         toolId: toolId,

@@ -22,6 +22,8 @@ class AppKitService {
   final Map<String, AppKitSubscription> _activeSubscriptions = {};
   final Map<String, AppKitOpenToolBinding> _openToolBindings = {};
   bool _subscriptionsClosed = false;
+  final List<FutureOr<void> Function()> _subscriptionCleanupCallbacks = [];
+  Future<void> _subscriptionCleanup = Future<void>.value();
   final _subscriptionClosedController =
       StreamController<AppKitSubscription>.broadcast(sync: true);
   final Map<String, List<EventDto>> _pendingEvents = {};
@@ -138,15 +140,24 @@ class AppKitService {
       _registerBundle(bundle, internalToolAccess: false);
 
   /// Host-only issuance for its trusted ToolKit worker. This is never exposed
-  /// by AppKit's public registration handler.
-  TokenInfo registerInternalToolClient(AppBundleDto bundle) =>
-      _registerBundle(bundle, internalToolAccess: true);
+  /// by AppKit's public registration handler. A host may re-register its own
+  /// existing credential when replacing a Gateway while that worker is live.
+  TokenInfo registerInternalToolClient(AppBundleDto bundle, {String? token}) =>
+      _registerBundle(bundle, internalToolAccess: true, existingToken: token);
 
   TokenInfo _registerBundle(
     AppBundleDto bundle, {
     required bool internalToolAccess,
+    String? existingToken,
   }) {
-    final token = _issueToken(internal: internalToolAccess);
+    if (existingToken != null &&
+        (!internalToolAccess ||
+            !RegExp(r'^sk-internal-[A-Za-z0-9_-]{40,}$')
+                .hasMatch(existingToken) ||
+            _tokenRegistry.containsKey(existingToken))) {
+      throw ArgumentError('Invalid or duplicate internal tool credential.');
+    }
+    final token = existingToken ?? _issueToken(internal: internalToolAccess);
     final registered = _RegisteredApp(
       token: token,
       bundleId: bundle.bundleId,
@@ -277,13 +288,32 @@ class AppKitService {
   /// it. Hijacked HTTP sockets are no longer owned by dart:io's HttpServer.
   /// This permanently rejects new subscriptions on this service instance.
   void closeSubscriptions() {
+    if (_subscriptionsClosed) return;
     _subscriptionsClosed = true;
     for (final entry in _subscribers.entries.toList()) {
       _subscriptionEnded(entry.key, entry.value);
       unawaited(entry.value.close());
     }
     _openToolBindings.clear();
+    final callbacks = List<FutureOr<void> Function()>.of(
+      _subscriptionCleanupCallbacks,
+    );
+    _subscriptionCleanupCallbacks.clear();
+    _subscriptionCleanup = Future.wait<void>(
+      callbacks.map((callback) => Future<void>.sync(callback)),
+    );
   }
+
+  /// Registers Gateway-owned work that must stop with these subscriptions.
+  void addSubscriptionCleanup(FutureOr<void> Function() cleanup) {
+    if (_subscriptionsClosed) {
+      _subscriptionCleanup = _subscriptionCleanup.then((_) => cleanup());
+    } else {
+      _subscriptionCleanupCallbacks.add(cleanup);
+    }
+  }
+
+  Future<void> get subscriptionCleanup => _subscriptionCleanup;
 
   bool pushEvent(String bundleId, EventDto event) {
     final controller = _subscribers[bundleId];

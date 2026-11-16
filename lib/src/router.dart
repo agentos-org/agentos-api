@@ -59,6 +59,7 @@ Handler createGatewayHandler({
   void Function(AuthKitBridge bridge)? onAuthKitBridgeReady,
   HarnessKitClient? harnessKitClient,
   HarnessKitClientRegistry? harnessKitClientRegistry,
+  String? internalHarnessToolToken,
   void Function(String token)? onHarnessKitReady,
   NotifyKitService? notifyKitService,
   void Function(NotifyKitService service)? onNotifyKitReady,
@@ -75,6 +76,7 @@ Handler createGatewayHandler({
     onAuthKitBridgeReady: onAuthKitBridgeReady,
     harnessKitClient: harnessKitClient,
     harnessKitClientRegistry: harnessKitClientRegistry,
+    internalHarnessToolToken: internalHarnessToolToken,
     onHarnessKitReady: onHarnessKitReady,
     notifyKitService: notifyKitService,
     onNotifyKitReady: onNotifyKitReady,
@@ -118,6 +120,7 @@ Router createGatewayRouter({
   void Function(AuthKitBridge bridge)? onAuthKitBridgeReady,
   HarnessKitClient? harnessKitClient,
   HarnessKitClientRegistry? harnessKitClientRegistry,
+  String? internalHarnessToolToken,
   void Function(String token)? onHarnessKitReady,
   NotifyKitService? notifyKitService,
   void Function(NotifyKitService service)? onNotifyKitReady,
@@ -159,6 +162,11 @@ Router createGatewayRouter({
         serviceLocator: serviceLocator,
         appKitService: appKitService,
       );
+  if (openToolAvailabilityTracker == null) {
+    appKitService.addSubscriptionCleanup(
+      resolvedOpenToolAvailabilityTracker.dispose,
+    );
+  }
   final appKitController = AppKitController(
     service: appKitService,
     openToolProvisioner: resolvedOpenToolProvisioner,
@@ -214,6 +222,7 @@ Router createGatewayRouter({
       final harnessAgentosToken = appKitService
           .registerInternalToolClient(
             AppBundleDto(bundleId: defaultHarnessKitBundleId),
+            token: internalHarnessToolToken,
           )
           .token;
       onHarnessKitReady?.call(harnessAgentosToken);

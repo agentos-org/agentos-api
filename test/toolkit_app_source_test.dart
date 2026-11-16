@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:agentos_api/agentos_api.dart';
@@ -51,6 +52,26 @@ class _Daemon extends OpenToolClient {
   );
 }
 
+class _HangingDaemon extends _Daemon {
+  _HangingDaemon() : super(200, const []);
+
+  @override
+  Future<OpenToolClientResponse> send({
+    required String method,
+    required String path,
+    Map<String, String>? headers,
+    Map<String, String>? queryParameters,
+    List<int>? body,
+    bool streamResponse = false,
+  }) => Completer<OpenToolClientResponse>().future;
+}
+
+class _HangingProvider extends _Provider {
+  @override
+  Future<List<Map<String, Object?>>> listTools({required bool all}) =>
+      Completer<List<Map<String, Object?>>>().future;
+}
+
 void main() {
   Future<Response> list(_Daemon daemon, AppOpenToolProvider? provider) {
     final appKit = AppKitService();
@@ -93,6 +114,19 @@ void main() {
     ]);
   });
 
+  test('a hanging App source cannot block daemon tools', () async {
+    final response = await list(
+      _Daemon(200, [
+        {'id': 'daemon'},
+      ]),
+      _HangingProvider(),
+    ).timeout(const Duration(seconds: 4));
+    expect(response.statusCode, 200);
+    expect(jsonDecode(await response.readAsString()), [
+      {'id': 'daemon'},
+    ]);
+  });
+
   test('app tools remain visible when the daemon fails', () async {
     final response = await list(
       _Daemon(503, {'error': 'down'}),
@@ -102,6 +136,21 @@ void main() {
         ],
       ),
     );
+    expect(response.statusCode, 200);
+    expect(jsonDecode(await response.readAsString()), [
+      {'id': 'app:com.example.app'},
+    ]);
+  });
+
+  test('a hanging daemon cannot block the available App source', () async {
+    final response = await list(
+      _HangingDaemon(),
+      _Provider(
+        tools: [
+          {'id': 'app:com.example.app'},
+        ],
+      ),
+    ).timeout(const Duration(seconds: 4));
     expect(response.statusCode, 200);
     expect(jsonDecode(await response.readAsString()), [
       {'id': 'app:com.example.app'},
