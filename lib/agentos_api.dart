@@ -39,6 +39,8 @@ export 'src/services/discoverykit/discoverykit_service.dart';
 export 'src/services/transferkit/transferkit_service.dart';
 export 'src/services/toolkit/opentool_client.dart';
 export 'src/services/toolkit/app_open_tool_provider.dart';
+export 'src/services/toolkit/app_open_tool_contract.dart';
+export 'src/services/toolkit/app_open_tool_channel.dart';
 export 'src/services/harnesskit/harnesskit_client.dart';
 export 'src/services/modelkit/model_client.dart';
 export 'src/services/modelkit/app_model_id.dart';

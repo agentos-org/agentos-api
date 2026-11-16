@@ -63,6 +63,7 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
   Timer? _timer;
   ServiceState? _daemonState;
   bool _checking = false;
+  bool _recheckRequested = false;
   bool _disposed = false;
 
   @override
@@ -203,6 +204,10 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
       _markSubscribedToolsUnavailable('daemonUnavailable', source: 'daemon');
     } finally {
       _checking = false;
+      if (_recheckRequested && !_disposed) {
+        _recheckRequested = false;
+        unawaited(checkNow());
+      }
     }
   }
 
@@ -212,7 +217,11 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
       _toolEventSubscribers.remove(change.bundleId);
     } else {
       _toolEventSubscribers[change.bundleId] = subscription;
-      unawaited(checkNow());
+      if (_checking) {
+        _recheckRequested = true;
+      } else {
+        unawaited(checkNow());
+      }
     }
     _ensureTimer();
     _stopTimerIfIdle();
@@ -288,6 +297,20 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
   Future<void> _publishSubscribedAppToolChanges() async {
     final provider = _serviceLocator.appOpenToolProvider;
     if (provider == null) return;
+    final subscribers = _toolEventSubscribers.values
+        .where(
+          (subscription) =>
+              (!provider.loopbackOnly ||
+                  _appKitService.isLocalToolEventSubscriber(
+                    subscription.bundleId,
+                  )) &&
+              (!provider.internalOnly ||
+                  _appKitService.isInternalToolEventSubscriber(
+                    subscription.bundleId,
+                  )),
+        )
+        .toList();
+    if (subscribers.isEmpty) return;
 
     late final List<Map<String, Object?>> listedTools;
     try {
@@ -302,16 +325,14 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
           tool['id'] as String: tool,
     };
     final watchedIds = <String>{
-      for (final subscription in _toolEventSubscribers.values)
+      for (final subscription in subscribers)
         if (subscription.all) ...currentTools.keys else ...subscription.toolIds,
     };
     watchedIds.addAll(
       _observedTools.keys.where(
         (toolId) =>
             _observedTools[toolId]!.source == 'app' &&
-            _toolEventSubscribers.values.any(
-              (subscription) => subscription.matches(toolId),
-            ),
+            subscribers.any((subscription) => subscription.matches(toolId)),
       ),
     );
 
@@ -329,6 +350,8 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
           type: AppEventType.toolkitToolUnavailable,
           status: 'unavailable',
           reason: 'removed',
+          localOnly: provider.loopbackOnly,
+          internalOnly: provider.internalOnly,
         );
       }
     }
@@ -364,6 +387,8 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
             : AppEventType.toolkitToolUnavailable,
         status: nextStatus,
         reason: reason,
+        localOnly: provider.loopbackOnly,
+        internalOnly: provider.internalOnly,
       );
     }
   }
@@ -398,6 +423,8 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
     required String type,
     required String status,
     required String reason,
+    bool localOnly = false,
+    bool internalOnly = false,
   }) {
     _appKitService.publishToolLifecycleEvent(
       type: type,
@@ -405,6 +432,8 @@ class OpenToolAvailabilityService implements OpenToolAvailabilityTracker {
       status: status,
       reason: reason,
       tool: data,
+      localOnly: localOnly,
+      internalOnly: internalOnly,
     );
   }
 

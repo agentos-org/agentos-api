@@ -1,14 +1,75 @@
-import 'package:shelf/shelf.dart';
-
-/// Host supplied bridge for process Apps that expose an App-owned OpenTool
-/// endpoint. The AgentOS API package does not depend on AppDaemon itself.
+/// The host discovers and manages App backends; the Gateway owns HTTP, ToolKit
+/// adaptation, and event-stream serialization. No HTTP framework types cross
+/// this boundary.
 abstract interface class AppOpenToolProvider {
+  /// Whether App tools can be accessed only by a direct loopback connection.
+  bool get loopbackOnly;
+
+  /// Whether only a host-issued internal tool client can discover or use them.
+  /// AppKit bundle identifiers supplied by external clients do not grant access.
+  bool get internalOnly;
+
   Future<List<Map<String, Object?>>> listTools({required bool all});
 
-  /// Returns null when [toolId] is not an App-owned tool.
-  Future<Response?> handleToolRequest({
-    required Request request,
-    required String toolId,
-    required String operation,
+  /// Resolves a currently available App backend. The host decides whether an
+  /// absent App is unknown or temporarily unavailable.
+  Future<AppOpenToolBackend> resolve(String bundleId);
+}
+
+/// A resolved live App backend. The host enforces its own function grants.
+abstract interface class AppOpenToolBackend {
+  Future<AppOpenToolBackendResponse> load({required Map<String, String> query});
+  Future<AppOpenToolBackendResponse> call(AppOpenToolCall call);
+  Future<AppOpenToolBackendStream> streamCall(AppOpenToolCall call);
+}
+
+class AppOpenToolCall {
+  const AppOpenToolCall({
+    required this.id,
+    required this.method,
+    required this.params,
+    this.query = const {},
   });
+  final String id;
+  final String method;
+  final Map<String, dynamic> params;
+  final Map<String, String> query;
+
+  Map<String, Object?> toJsonRpc() => {
+    'jsonrpc': '2.0.0',
+    'id': id,
+    'method': method,
+    'params': params,
+  };
+}
+
+class AppOpenToolBackendResponse {
+  const AppOpenToolBackendResponse({required this.status, this.body});
+  final int status;
+  final Object? body;
+}
+
+/// Events use the API wire contract: an `event` name and JSON-object `data`.
+class AppOpenToolBackendStream {
+  const AppOpenToolBackendStream({
+    required this.response,
+    required this.events,
+  });
+  final AppOpenToolBackendResponse response;
+  final Stream<Map<String, dynamic>> events;
+}
+
+class AppOpenToolBackendException implements Exception {
+  const AppOpenToolBackendException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+class AppOpenToolNotFound implements Exception {
+  const AppOpenToolNotFound();
+}
+
+class AppOpenToolPermissionDenied implements Exception {
+  const AppOpenToolPermissionDenied();
 }

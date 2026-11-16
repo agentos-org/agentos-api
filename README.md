@@ -17,6 +17,8 @@ Detailed HTTP API reference:
 - [API.md](API.md)
 - [API-zh_CN.md](API-zh_CN.md)
 
+App-owned OpenTool registration and host integration: [protocol (Chinese)](docs/app-opentool-registration.zh-CN.md).
+
 ## HarnessKit runtime routing
 
 AgentOS Runtime manages one host-wide Harness process and runtime. Every App
@@ -320,17 +322,13 @@ Common endpoints:
 - `POST /toolkit/{toolId}/streamCall` - call one function and receive an
   SSE stream for long-running or incremental results.
 
-ToolKit also lists explicitly opted-in process Apps as `app:{bundleId}` tools
-after the user enables at least one currently declared function. Use `/load` to
-fetch the App's current schema; the App backend is started only
-when its schema or a function is requested. Each function must be enabled by
-the user in Settings → App before `/load` includes it or `/call` accepts
-it. Apps without `rpc.discovery: "runtime"` (or the legacy `rpc.systemMethods`
-opt-in) are not listed. These App tools are proxied by AgentOS and are separate
-from `opentool-server` tools managed by OpenTool Daemon.
-An App entry's `status: "running"` means its ToolKit provider is available;
-the App's dedicated backend can still be stopped until the first `/load` or
-function call.
+When a host supplies an App OpenTool provider, ToolKit can also expose App
+tools as `app:{bundleId}`. The host determines discovery, function grants,
+and the App backend's lifecycle; App tools remain separate from daemon-managed
+`opentool-server` tools. Desktop lists a tool only for its authenticated local
+Harness, while its backend is connected and at least one current function is
+enabled; it does not launch the App on demand. Other hosts can use different
+lifecycle and visibility policies.
 For App tools, the gateway converts ToolKit `FunctionCall` requests to the
 App's JSON-RPC wire format and adapts call responses and SSE frames back to
 ToolKit result shapes.

@@ -1,9 +1,19 @@
+import 'dart:io';
+
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 
 const String bearerTokenContextKey = 'bearerToken';
+const String corsEnabledContextKey = 'agentos.corsEnabled';
 
 final Logger requestLogger = Logger('agentos_server');
+
+/// True only when the gateway accepted the request directly from loopback.
+/// Forwarding headers and the Host header are deliberately ignored.
+bool isDirectLoopbackRequest(Request request) {
+  final info = request.context['shelf.io.connection_info'];
+  return info is HttpConnectionInfo && info.remoteAddress.isLoopback;
+}
 
 Middleware cors() {
   const corsHeaders = {
@@ -19,7 +29,9 @@ Middleware cors() {
       if (request.method == 'OPTIONS') {
         return Response.ok('', headers: corsHeaders);
       }
-      final response = await innerHandler(request);
+      final response = await innerHandler(
+        request.change(context: {corsEnabledContextKey: true}),
+      );
       return response.change(headers: corsHeaders);
     };
   };

@@ -2,6 +2,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:agentos_kernel/agentos_kernel.dart';
 import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart';
+
 import 'locator.dart';
 import 'controllers/agentkit/agentkit_controller.dart';
 import 'controllers/authkit/authkit_controller.dart';
@@ -198,6 +199,7 @@ Router createGatewayRouter({
     client: openToolClient,
     appKitService: appKitService,
     serviceLocator: serviceLocator,
+    gatewayPort: gatewayPort,
   );
   router.mount('${ApiConfig.toolkitPath}/', toolKitController.router.call);
 
@@ -210,7 +212,9 @@ Router createGatewayRouter({
     // never returned by the public SDK surface.
     if (harnessKitClient != null) {
       final harnessAgentosToken = appKitService
-          .registerBundle(AppBundleDto(bundleId: defaultHarnessKitBundleId))
+          .registerInternalToolClient(
+            AppBundleDto(bundleId: defaultHarnessKitBundleId),
+          )
           .token;
       onHarnessKitReady?.call(harnessAgentosToken);
     }

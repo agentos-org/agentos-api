@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../../config.dart';
 import '../../locator.dart';
 import '../../middleware.dart';
 import '../../services/appkit/appkit_service.dart';
 import '../../services/toolkit/app_open_tool_provider.dart';
 import '../../services/toolkit/opentool_client.dart';
+import 'app_open_tool_http_adapter.dart';
 
 /// ToolKit Controller
 ///
@@ -17,13 +19,16 @@ class ToolKitController {
     OpenToolClient? client,
     AppKitService? appKitService,
     AgentOSServiceLocator? serviceLocator,
+    int gatewayPort = ApiConfig.defaultPort,
   }) : _client = client ?? OpenToolClient(),
        _appKitService = appKitService ?? AppKitService(),
-       _serviceLocator = serviceLocator;
+       _serviceLocator = serviceLocator,
+       _gatewayPort = gatewayPort;
 
   final OpenToolClient _client;
   final AppKitService _appKitService;
   final AgentOSServiceLocator? _serviceLocator;
+  final int _gatewayPort;
 
   AppOpenToolProvider? get _appToolProvider =>
       _serviceLocator?.appOpenToolProvider;
@@ -47,26 +52,40 @@ class ToolKitController {
     }
     final daemon = await _proxy(request, path: '/list');
     final provider = _appToolProvider;
-    if (provider == null) return daemon;
+    if (provider == null ||
+        !AppOpenToolHttpAdapter.allowsRequest(
+          provider,
+          request,
+          internalCaller: _isInternalToolCaller(request),
+        )) {
+      return daemon;
+    }
 
+    final daemonBody = await daemon.read().expand((chunk) => chunk).toList();
     List<Object?> daemonTools = const [];
     try {
-      final decoded = jsonDecode(await daemon.readAsString());
+      final decoded = jsonDecode(utf8.decode(daemonBody));
       if (decoded is List) daemonTools = decoded;
     } on Object {
       // Keep App-owned tools discoverable while the OpenTool daemon is down.
     }
     List<Map<String, Object?>> appTools = const [];
+    var appSourceAvailable = false;
     try {
       appTools = await provider.listTools(
         all: request.url.queryParameters['all'] == '1',
       );
+      appSourceAvailable = true;
     } on Object {
       // The daemon remains an independent source; an App provider outage must
       // not hide its tools.
     }
     if (daemon.statusCode < 200 || daemon.statusCode >= 300) {
-      if (daemonTools.isEmpty && appTools.isEmpty) return daemon;
+      // A successful empty App source is authoritative too. Consumers must
+      // discard disconnected Apps even if the independent daemon is down.
+      if (daemonTools.isEmpty && appTools.isEmpty && !appSourceAvailable) {
+        return daemon.change(body: daemonBody);
+      }
     }
     return Response.ok(
       jsonEncode([...daemonTools, ...appTools]),
@@ -121,11 +140,20 @@ class ToolKitController {
   ) async {
     final provider = _appToolProvider;
     if (provider == null) return null;
-    return provider.handleToolRequest(
+    return AppOpenToolHttpAdapter(
+      provider: provider,
+      gatewayPort: _gatewayPort,
+    ).handleToolRequest(
       request: request,
       toolId: toolId,
       operation: operation,
+      internalCaller: _isInternalToolCaller(request),
     );
+  }
+
+  bool _isInternalToolCaller(Request request) {
+    final token = bearerTokenFrom(request);
+    return token != null && _appKitService.isInternalToolToken(token);
   }
 
   bool _isAuthorized(Request request) {
@@ -142,11 +170,17 @@ class ToolKitController {
   }) async {
     try {
       final bodyBytes = await _readBodyBytes(request);
+      final headers = Map<String, String>.from(request.headers);
+      if (_isInternalToolCaller(request)) {
+        // The daemon and its tools must never receive the privileged Harness
+        // credential. Preserve the existing headers of ordinary callers.
+        headers.removeWhere((name, _) => name.toLowerCase() == 'authorization');
+      }
       final response = await _client.send(
         method: request.method,
         path: path,
         queryParameters: request.url.queryParameters,
-        headers: request.headers,
+        headers: headers,
         body: bodyBytes,
         streamResponse: stream,
       );

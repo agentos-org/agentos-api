@@ -17,6 +17,8 @@
 - [API.md](API.md)
 - [API-zh_CN.md](API-zh_CN.md)
 
+App 自有 OpenTool 注册与宿主集成：参见[统一协议](docs/app-opentool-registration.zh-CN.md)。
+
 ## HarnessKit runtime 路由
 
 AgentOS Runtime 托管唯一的 HarnessKit sidecar 和 runtime。任何完成 AppKit 注册的 App 都可
@@ -297,12 +299,10 @@ $ curl http://127.0.0.1:8888/toolkit/list \
 - `POST /toolkit/{toolId}/streamCall` - 调用一个函数，并通过 SSE 接收长耗时或
   增量结果。
 
-ToolKit 还会将显式 opt-in 的进程 App 列为 `app:{bundleId}` 工具，但需用户至少启用一个当前 schema 中的函数。通过 `/load`
-获取 App 当前 schema；只有请求 schema 或函数时才会启动 App 后端。每个函数都必须由用户在
-“设置 → 应用”中启用，才会出现在 `/load` 响应中并允许 `/call` 调用。没有声明
-`rpc.discovery: "runtime"`（或旧版 `rpc.systemMethods` opt-in）的 App 不会列出。
-App 工具由 AgentOS 代理，与 OpenTool Daemon 管理的 `opentool-server` 工具相互独立。
-App 条目的 `status: "running"` 表示 ToolKit provider 可用；App 专用后端在首次 `/load` 或函数调用前仍可处于停止状态。
+宿主提供 App OpenTool provider 后，ToolKit 也可将 App 工具列为 `app:{bundleId}`。
+发现、逐函数授权和后端生命周期由宿主决定，App 工具与 daemon 管理的 `opentool-server` 相互独立。
+Desktop 仅向持有内部凭据的本机 Harness 列出后端在线且至少一个当前函数已启用的工具，并且不会按需启动 App；
+其他宿主可以采用不同的生命周期策略。
 对于 App 工具，Gateway 会将 ToolKit `FunctionCall` 请求转换为 App 的 JSON-RPC wire format，并将调用响应和 SSE 帧转换回 ToolKit 结果格式。
 
 ## ModelKit API

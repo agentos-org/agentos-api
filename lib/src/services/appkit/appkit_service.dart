@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:logging/logging.dart';
 import 'package:unique_id_dart/unique_id_dart.dart';
@@ -18,15 +19,77 @@ class AppKitService {
   final Map<String, List<String>> _bundleAgents = {};
 
   final Map<String, StreamController<EventDto>> _subscribers = {};
+  final Map<String, AppKitSubscription> _activeSubscriptions = {};
+  final Map<String, AppKitOpenToolBinding> _openToolBindings = {};
+  bool _subscriptionsClosed = false;
+  final _subscriptionClosedController =
+      StreamController<AppKitSubscription>.broadcast(sync: true);
   final Map<String, List<EventDto>> _pendingEvents = {};
   final Map<String, AppKitToolEventSubscription> _toolEventSubscriptions = {};
+  final Set<String> _localToolEventSubscribers = {};
+  final Set<String> _internalToolEventSubscribers = {};
   final _toolEventSubscriptionController =
       StreamController<AppKitToolEventSubscriptionChange>.broadcast();
 
   final _appOfflineController = StreamController<String>.broadcast();
 
   /// Stream of bundleIds that have gone offline (SSE disconnected).
-  Stream<String> get appOfflineStream => _appOfflineController.stream;
+  Stream<String> get appOfflineStream =>
+      _appOfflineController.stream.where((bundleId) => !isAppOnline(bundleId));
+
+  /// Exact subscription generations closed, for host lifecycle integration.
+  Stream<AppKitSubscription> get subscriptionClosed =>
+      _subscriptionClosedController.stream;
+
+  /// A bound App cannot have its subscription replaced by another token that
+  /// merely claims the same bundle id.
+  bool canSubscribe(String token) {
+    if (_subscriptionsClosed) return false;
+    final app = _registeredAppForToken(token);
+    if (app == null) return false;
+    final binding = _openToolBindings[app.bundleId];
+    return binding == null || binding._subscription._token == token;
+  }
+
+  /// Resolve a live, local stream by the exact bearer credential. A bundle id
+  /// alone is self-declared and is not proof of ownership.
+  AppKitSubscription? appOpenToolSubscription(String token, String bundleId) {
+    final subscription = _activeSubscriptions[bundleId];
+    if (subscription == null ||
+        subscription._token != token ||
+        !subscription.localConnection ||
+        !isAppOnline(bundleId)) {
+      return null;
+    }
+    return subscription;
+  }
+
+  bool isCurrentSubscription(AppKitSubscription subscription) =>
+      identical(_activeSubscriptions[subscription.bundleId], subscription) &&
+      isAppOnline(subscription.bundleId);
+
+  /// Claim after native peer verification and the version/load handshake.
+  /// Replacing a claim uses object identity, so an old peer cannot release it.
+  AppKitOpenToolBinding? claimAppOpenToolSubscription(
+    AppKitSubscription subscription,
+  ) {
+    if (!isCurrentSubscription(subscription)) return null;
+    final existing = _openToolBindings[subscription.bundleId];
+    if (existing != null &&
+        existing._subscription._token != subscription._token) {
+      return null;
+    }
+    final binding = AppKitOpenToolBinding._(subscription);
+    _openToolBindings[subscription.bundleId] = binding;
+    return binding;
+  }
+
+  void releaseAppOpenToolSubscription(AppKitOpenToolBinding binding) {
+    final bundleId = binding._subscription.bundleId;
+    if (identical(_openToolBindings[bundleId], binding)) {
+      _openToolBindings.remove(bundleId);
+    }
+  }
 
   /// Tool lifecycle subscriptions currently attached to AppKit connections.
   Stream<AppKitToolEventSubscriptionChange> get toolEventSubscriptionChanges =>
@@ -35,12 +98,24 @@ class AppKitService {
   Iterable<AppKitToolEventSubscription> get toolEventSubscriptions =>
       List.unmodifiable(_toolEventSubscriptions.values);
 
+  /// Whether the current subscription was established over loopback.
+  bool isLocalToolEventSubscriber(String bundleId) =>
+      _localToolEventSubscribers.contains(bundleId);
+
+  /// Whether the subscriber owns a host-issued internal ToolKit credential.
+  bool isInternalToolEventSubscriber(String bundleId) =>
+      _internalToolEventSubscribers.contains(bundleId);
+
   List<String> listApps() => List.unmodifiable(_apps);
 
   /// Bundle IDs of apps that have registered via [registerBundle].
   Iterable<String> get registeredBundleIds => _bundleTokens.keys;
 
   bool isTokenValid(String token) => _registeredAppForToken(token) != null;
+
+  /// The exact credential is marked internally, not its self-declared bundle.
+  bool isInternalToolToken(String token) =>
+      _registeredAppForToken(token)?.internalToolAccess == true;
 
   String? bundleIdForToken(String token) =>
       _registeredAppForToken(token)?.bundleId;
@@ -59,20 +134,29 @@ class AppKitService {
     }
   }
 
-  TokenInfo registerBundle(AppBundleDto bundle) {
-    final token = _issueToken();
+  TokenInfo registerBundle(AppBundleDto bundle) =>
+      _registerBundle(bundle, internalToolAccess: false);
+
+  /// Host-only issuance for its trusted ToolKit worker. This is never exposed
+  /// by AppKit's public registration handler.
+  TokenInfo registerInternalToolClient(AppBundleDto bundle) =>
+      _registerBundle(bundle, internalToolAccess: true);
+
+  TokenInfo _registerBundle(
+    AppBundleDto bundle, {
+    required bool internalToolAccess,
+  }) {
+    final token = _issueToken(internal: internalToolAccess);
     final registered = _RegisteredApp(
       token: token,
       bundleId: bundle.bundleId,
       appGroupId: bundle.appGroupId,
+      internalToolAccess: internalToolAccess,
     );
     _bundleTokens[bundle.bundleId] = token;
     _tokenRegistry[token] = registered;
-    final tokenPreview = token.length <= 12
-        ? token
-        : '${token.substring(0, 8)}...${token.substring(token.length - 4)}';
     _appKitLogger.info(
-      'AppKitService registerBundle: token=$tokenPreview bundleId=${registered.bundleId} appGroupId=${registered.effectiveAppGroupId}',
+      'AppKitService registerBundle: bundleId=${registered.bundleId} appGroupId=${registered.effectiveAppGroupId}',
     );
     return TokenInfo(
       token: token,
@@ -93,16 +177,33 @@ class AppKitService {
   Stream<EventDto> subscribe(
     String token, {
     AppKitToolEventSubscription? toolEvents,
+    bool localConnection = true,
   }) {
     final registered = _registeredAppForToken(token);
-    if (registered == null) {
+    if (registered == null || !canSubscribe(token)) {
       return const Stream<EventDto>.empty();
     }
 
     final bundleId = registered.bundleId;
     final existing = _subscribers[bundleId];
     if (existing != null && !existing.isClosed) {
+      _subscriptionEnded(bundleId, existing, replacing: true);
       existing.close();
+    }
+    final currentSubscription = AppKitSubscription._(
+      bundleId,
+      token,
+      localConnection,
+    );
+    if (localConnection) {
+      _localToolEventSubscribers.add(bundleId);
+    } else {
+      _localToolEventSubscribers.remove(bundleId);
+    }
+    if (registered.internalToolAccess) {
+      _internalToolEventSubscribers.add(bundleId);
+    } else {
+      _internalToolEventSubscribers.remove(bundleId);
     }
 
     late final StreamController<EventDto> controller;
@@ -136,26 +237,52 @@ class AppKitService {
         }
       },
       onCancel: () {
-        if (identical(_subscribers[bundleId], controller)) {
-          _subscribers.remove(bundleId);
-          _toolEventSubscriptions.remove(bundleId);
-          _toolEventSubscriptionController.add(
-            AppKitToolEventSubscriptionChange(bundleId: bundleId),
-          );
-        }
+        _subscriptionEnded(bundleId, controller);
         controller.close();
-        _appOfflineController.add(bundleId);
-        _appKitLogger.info('AppKitService: app went offline: $bundleId');
       },
     );
 
     _subscribers[bundleId] = controller;
+    _activeSubscriptions[bundleId] = currentSubscription;
     return controller.stream;
+  }
+
+  void _subscriptionEnded(
+    String bundleId,
+    StreamController<EventDto> controller, {
+    bool replacing = false,
+  }) {
+    if (!identical(_subscribers[bundleId], controller)) return;
+    _subscribers.remove(bundleId);
+    final subscription = _activeSubscriptions.remove(bundleId);
+    _toolEventSubscriptions.remove(bundleId);
+    _localToolEventSubscribers.remove(bundleId);
+    _internalToolEventSubscribers.remove(bundleId);
+    _toolEventSubscriptionController.add(
+      AppKitToolEventSubscriptionChange(bundleId: bundleId),
+    );
+    if (subscription != null) _subscriptionClosedController.add(subscription);
+    if (!replacing) {
+      _appOfflineController.add(bundleId);
+      _appKitLogger.info('AppKitService: app went offline: $bundleId');
+    }
   }
 
   bool isAppOnline(String bundleId) {
     final controller = _subscribers[bundleId];
     return controller != null && !controller.isClosed;
+  }
+
+  /// Close the gateway's live subscriptions before a host stops or replaces
+  /// it. Hijacked HTTP sockets are no longer owned by dart:io's HttpServer.
+  /// This permanently rejects new subscriptions on this service instance.
+  void closeSubscriptions() {
+    _subscriptionsClosed = true;
+    for (final entry in _subscribers.entries.toList()) {
+      _subscriptionEnded(entry.key, entry.value);
+      unawaited(entry.value.close());
+    }
+    _openToolBindings.clear();
   }
 
   bool pushEvent(String bundleId, EventDto event) {
@@ -223,9 +350,19 @@ class AppKitService {
     required String status,
     required String reason,
     required Map<String, Object?> tool,
+    bool localOnly = false,
+    bool internalOnly = false,
   }) {
     for (final subscription in _toolEventSubscriptions.values) {
       if (!subscription.matches(toolId)) continue;
+      if (localOnly &&
+          !_localToolEventSubscribers.contains(subscription.bundleId)) {
+        continue;
+      }
+      if (internalOnly &&
+          !_internalToolEventSubscribers.contains(subscription.bundleId)) {
+        continue;
+      }
       final event = createAppEvent(
         type: type,
         source: 'toolkit',
@@ -264,14 +401,35 @@ class AppKitService {
     );
   }
 
-  String _issueToken() {
-    final generated = uniqueId(shorter: true);
-    return 'sk-$generated';
+  String _issueToken({required bool internal}) {
+    final random = Random.secure();
+    late String token;
+    do {
+      final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+      final prefix = internal ? 'sk-internal-' : 'sk-';
+      token = '$prefix${base64UrlEncode(bytes).replaceAll('=', '')}';
+    } while (_tokenRegistry.containsKey(token));
+    return token;
   }
 
   _RegisteredApp? _registeredAppForToken(String token) {
     return _tokenRegistry[token];
   }
+}
+
+/// Opaque identity of one particular AppKit SSE connection.
+final class AppKitSubscription {
+  const AppKitSubscription._(this.bundleId, this._token, this.localConnection);
+
+  final String bundleId;
+  final String _token;
+  final bool localConnection;
+}
+
+/// A native-verified backend's claim on an AppKit subscription.
+final class AppKitOpenToolBinding {
+  const AppKitOpenToolBinding._(this._subscription);
+  final AppKitSubscription _subscription;
 }
 
 final class AppKitToolEventSubscription {
@@ -306,11 +464,13 @@ class _RegisteredApp {
     required this.token,
     required this.bundleId,
     this.appGroupId,
+    this.internalToolAccess = false,
   });
 
   final String token;
   final String bundleId;
   final String? appGroupId;
+  final bool internalToolAccess;
 
   String get effectiveAppGroupId => appGroupId ?? bundleId;
 }

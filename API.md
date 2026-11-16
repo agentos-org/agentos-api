@@ -2180,18 +2180,14 @@ Missing or invalid tokens return `401`.
 | POST | `/toolkit/{toolId}/streamCall` | Call a tool function with SSE results. |
 | GET | `/toolkit/{toolId}/load` | Return the tool description and function schemas. |
 
-ToolKit also lists process Apps that opt in with `rpc.discovery: "runtime"`
-(or the supported legacy `rpc.systemMethods` declaration) as
-`app:{bundleId}` tools after the user enables at least one currently declared
-function. Their schemas are fetched dynamically from the App backend when
-`/load` is requested; the backend is not started for Apps without an explicit
-opt-in. Users enable each function in Settings → App before it appears in
-`/load` or can be called. App-owned tools are proxied by AgentOS
-and are independent from `opentool-server` tools managed by OpenTool Daemon.
-Opted-in App providers are listed even while their dedicated backend is
-stopped; their `status: "running"` means the ToolKit route can start the
-backend on demand. App entries omit `host` and `port` because AgentOS proxies
-their calls.
+Hosts can opt App-owned backends into ToolKit as `app:{bundleId}` tools,
+independently of OpenTool Daemon. The host controls visibility, function grants,
+and backend lifecycle. Desktop exposes these tools only to its authenticated
+local Harness, lists them only while the backend is connected and an enabled
+function is available, and does not start Apps on demand. Ordinary AppKit
+tokens cannot discover or directly call these Desktop App tools. Other hosts
+can choose different policies. App entries omit `host` and `port` because the
+gateway proxies their calls.
 For App tools, ToolKit translates its `FunctionCall` body (`id`, `name`, and
 `arguments`) to the App's JSON-RPC request and adapts the JSON-RPC response and
 SSE frames back to ToolKit result shapes. The App backend does not need to

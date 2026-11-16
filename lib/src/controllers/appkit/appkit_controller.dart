@@ -77,6 +77,12 @@ class AppKitController {
       requestLogger.warning('AppKit subscribe: invalid bearer token.');
       return unauthorizedResponse();
     }
+    if (!_service.canSubscribe(token)) {
+      return Response(
+        409,
+        body: 'The App subscription is owned by another session.',
+      );
+    }
     final toolEventScope = request.url.queryParameters['toolEvents'];
     AppKitToolEventSubscription? toolEvents;
     if (toolEventScope != null) {
@@ -101,7 +107,86 @@ class AppKitController {
     }
     final bundleId = _service.bundleIdForToken(token);
     requestLogger.info('AppKit subscribe: accepted bundleId=$bundleId');
-    final source = _service.subscribe(token, toolEvents: toolEvents);
+    Stream<EventDto> createSource() => _service.subscribe(
+      token,
+      toolEvents: toolEvents,
+      localConnection: isDirectLoopbackRequest(request),
+    );
+    if (request.canHijack) {
+      // A Shelf response stream only learns about a closed client when its
+      // next write fails. Watch the socket's read side instead, so a local
+      // FIN/RST immediately ends the matching subscription.
+      request.hijack((channel) {
+        StreamSubscription<EventDto>? subscription;
+        StreamSubscription<List<int>>? peer;
+        Timer? keepAlive;
+        var stopped = false;
+
+        void stop() {
+          if (stopped) return;
+          stopped = true;
+          keepAlive?.cancel();
+          unawaited(subscription?.cancel());
+          unawaited(peer?.cancel());
+          unawaited(channel.sink.close().catchError((Object _) {}));
+        }
+
+        final cors = request.context[corsEnabledContextKey] == true
+            ? 'Access-Control-Allow-Origin: *\r\n'
+                  'Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n'
+                  'Access-Control-Allow-Headers: Origin, Content-Type, Accept, Authorization\r\n'
+                  'Access-Control-Max-Age: 86400\r\n'
+            : '';
+        // Detaching the socket is asynchronous. A different connection could
+        // have claimed the App while it was being detached, and a failed
+        // detach must never leave a phantom subscription in the registry.
+        if (!_service.canSubscribe(token)) {
+          channel.sink.add(
+            utf8.encode(
+              'HTTP/1.1 409 Conflict\r\n'
+              'Content-Length: 0\r\n'
+              'Connection: close\r\n'
+              '$cors\r\n',
+            ),
+          );
+          unawaited(channel.sink.close().catchError((Object _) {}));
+          return;
+        }
+        final source = createSource();
+        channel.sink.add(
+          utf8.encode(
+            'HTTP/1.1 200 OK\r\n'
+            'Content-Type: text/event-stream\r\n'
+            'Cache-Control: no-cache\r\n'
+            'Connection: close\r\n'
+            '$cors\r\n',
+          ),
+        );
+        peer = channel.stream.listen(
+          (_) {},
+          onDone: stop,
+          onError: (Object _) => stop(),
+        );
+        subscription = source.listen(
+          (event) {
+            final id = event.id == null ? '' : 'id: ${event.id}\n';
+            channel.sink.add(
+              utf8.encode(
+                '${id}event: ${event.event}\ndata: ${event.data}\n\n',
+              ),
+            );
+          },
+          onError: (Object _) => stop(),
+          onDone: stop,
+        );
+        keepAlive = Timer.periodic(
+          const Duration(seconds: 15),
+          (_) => channel.sink.add(utf8.encode(': keep-alive\n\n')),
+        );
+        channel.sink.done.then((_) => stop(), onError: (Object _) => stop());
+      });
+    }
+    final source = createSource();
     final controller = StreamController<List<int>>();
     StreamSubscription<EventDto>? subscription;
     Timer? keepAlive;
