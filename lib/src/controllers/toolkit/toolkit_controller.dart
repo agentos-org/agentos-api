@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shelf/shelf.dart';
@@ -62,9 +63,10 @@ class ToolKitController {
 
     // Query independent sources concurrently. A daemon which accepts the
     // connection but never replies must not hide healthy App capabilities.
-    final daemonFuture = _proxy(request, path: '/list').timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => Response(503, body: 'OpenTool daemon unavailable.'),
+    final daemonFuture = _proxy(
+      request,
+      path: '/list',
+      timeout: const Duration(seconds: 2),
     );
     final appFuture = () async {
       try {
@@ -174,6 +176,7 @@ class ToolKitController {
     Request request, {
     required String path,
     bool stream = false,
+    Duration? timeout,
   }) async {
     try {
       final bodyBytes = await _readBodyBytes(request);
@@ -183,14 +186,23 @@ class ToolKitController {
         // credential. Preserve the existing headers of ordinary callers.
         headers.removeWhere((name, _) => name.toLowerCase() == 'authorization');
       }
-      final response = await _client.send(
-        method: request.method,
-        path: path,
-        queryParameters: request.url.queryParameters,
-        headers: headers,
-        body: bodyBytes,
-        streamResponse: stream,
-      );
+      final response = timeout == null
+          ? await _client.send(
+              method: request.method,
+              path: path,
+              queryParameters: request.url.queryParameters,
+              headers: headers,
+              body: bodyBytes,
+              streamResponse: stream,
+            )
+          : await _client.sendBufferedWithTimeout(
+              method: request.method,
+              path: path,
+              queryParameters: request.url.queryParameters,
+              headers: headers,
+              body: bodyBytes,
+              timeout: timeout,
+            );
       if (response.bodyStream != null) {
         return Response(
           response.statusCode,
@@ -204,6 +216,8 @@ class ToolKitController {
         body: response.bodyBytes,
         headers: response.headers,
       );
+    } on TimeoutException {
+      return Response(503, body: 'OpenTool daemon unavailable.');
     } on Exception catch (error) {
       return Response(502, body: 'OpenTool proxy error: $error');
     }
