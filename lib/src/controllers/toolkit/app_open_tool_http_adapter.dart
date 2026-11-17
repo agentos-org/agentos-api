@@ -205,6 +205,7 @@ class AppOpenToolHttpAdapter {
       }
       return {
         'ok': false,
+        'is_error': true,
         'error': {
           'code': error['code'],
           'message': error['message'],
@@ -253,6 +254,7 @@ class AppOpenToolHttpAdapter {
       yield utf8.encode(
         'event: ERROR\ndata: ${jsonEncode({
           'ok': false,
+          'is_error': true,
           'error': {'code': -32000, 'message': 'App OpenTool stream ended unexpectedly.'},
         })}\n\n',
       );
@@ -267,6 +269,7 @@ class AppOpenToolHttpAdapter {
 
   Map<String, Object?> _deniedResult() => {
     'ok': false,
+    'is_error': true,
     'error': {
       'code': -32003,
       'message': 'OpenTool method is not enabled in AgentOS Settings.',

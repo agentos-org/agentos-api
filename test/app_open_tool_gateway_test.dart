@@ -24,6 +24,8 @@ class _Backend implements AppOpenToolBackend {
   AppOpenToolCall? lastCall;
   bool denied = false;
   bool wrongId = false;
+  bool rpcError = false;
+  bool businessErrorData = false;
 
   @override
   Future<AppOpenToolBackendResponse> load({
@@ -49,7 +51,15 @@ class _Backend implements AppOpenToolBackend {
       body: {
         'jsonrpc': '2.0.0',
         'id': wrongId ? 'different' : call.id,
-        'result': {'answer': 42},
+        if (rpcError)
+          'error': {'code': 400, 'message': 'record not found'}
+        else if (businessErrorData)
+          'result': {
+            'ok': false,
+            'error': {'code': 400, 'message': 'ordinary data'},
+          }
+        else
+          'result': {'answer': 42},
       },
     );
   }
@@ -545,6 +555,35 @@ void main() {
         )).statusCode,
         401,
       );
+    },
+  );
+
+  test(
+    'RPC errors retain an explicit failure flag while business data does not',
+    () async {
+      final body = {'id': '1', 'name': 'read', 'arguments': {}};
+      backend.rpcError = true;
+      final failure = jsonDecode(
+        await (await request(
+          'POST',
+          '/app%3Acom.example.app/call',
+          body: body,
+        )).readAsString(),
+      )['result'];
+      expect(failure['is_error'], isTrue);
+      expect(failure['error']['message'], 'record not found');
+
+      backend.rpcError = false;
+      backend.businessErrorData = true;
+      final data = jsonDecode(
+        await (await request(
+          'POST',
+          '/app%3Acom.example.app/call',
+          body: body,
+        )).readAsString(),
+      )['result'];
+      expect(data['ok'], isFalse);
+      expect(data.containsKey('is_error'), isFalse);
     },
   );
 
