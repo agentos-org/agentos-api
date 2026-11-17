@@ -17,7 +17,7 @@ Detailed HTTP API reference:
 - [API.md](API.md)
 - [API-zh_CN.md](API-zh_CN.md)
 
-App-owned OpenTool registration and host integration: [protocol (Chinese)](docs/app-opentool-registration.zh-CN.md).
+App-owned OpenTool registration and host integration: [protocol (Chinese)](doc/app-opentool-registration.zh-CN.md).
 
 ## HarnessKit runtime routing
 

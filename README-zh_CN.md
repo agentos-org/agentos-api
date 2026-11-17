@@ -17,7 +17,7 @@
 - [API.md](API.md)
 - [API-zh_CN.md](API-zh_CN.md)
 
-App 自有 OpenTool 注册与宿主集成：参见[统一协议](docs/app-opentool-registration.zh-CN.md)。
+App 自有 OpenTool 注册与宿主集成：参见[统一协议](doc/app-opentool-registration.zh-CN.md)。
 
 ## HarnessKit runtime 路由
 
