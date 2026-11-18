@@ -2108,7 +2108,7 @@ Response: `200 OK`
     "/toolkit/*": "ToolKit API (requires Token)",
     "/modelkit/models": "Task-oriented model listing",
     "/modelkit/chat/models": "OpenAI-compatible chat model listing",
-    "/modelkit/chat/*": "Chat/vision generation",
+    "/modelkit/chat/*": "Chat/vision generation (Chat Completions, Responses, Messages)",
     "/modelkit/embedding/*": "Text embedding",
     "/modelkit/asr/*": "Speech-to-text",
     "/modelkit/tts/*": "Text-to-speech",
@@ -2383,6 +2383,9 @@ kernel default LLM configuration.
 | `GET /modelkit/chat/v1/models` | Alias for `/modelkit/chat/models` |
 | `ALL /modelkit/chat` | Forward to the chat default endpoint (`/chat/completions`) |
 | `ALL /modelkit/chat/*` | Forward to a custom chat upstream path |
+| `POST /modelkit/chat/v1/messages` | Anthropic Messages API (see [Anthropic Messages and OpenAI Responses](#anthropic-messages-and-openai-responses)) |
+| `POST /modelkit/chat/v1/messages/count_tokens` | Anthropic token counting |
+| `POST /modelkit/chat/v1/responses` | OpenAI Responses API |
 | `ALL /modelkit/embedding` | Forward to the embedding default endpoint (`/embeddings`) |
 | `ALL /modelkit/embedding/*` | Forward to a custom embedding upstream path |
 | `ALL /modelkit/asr` | Forward to the ASR default endpoint (`/audio/transcriptions`) |
@@ -2685,6 +2688,166 @@ data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}
 data: {"choices":[{"index":0,"delta":{"content":"Dependency readiness"}}]}
 
 data: [DONE]
+```
+
+#### Anthropic Messages and OpenAI Responses
+
+Besides OpenAI Chat Completions, `/modelkit/chat/*` relays the **Anthropic
+Messages** API and the **OpenAI Responses** API, so Anthropic SDKs, Claude Code
+and OpenAI Responses clients can use any AgentOS chat model. The protocol is
+selected by the request path:
+
+| Path | Protocol |
+| --- | --- |
+| `/modelkit/chat`, `/modelkit/chat/v1/chat/completions` | OpenAI Chat Completions (default) |
+| `POST /modelkit/chat/v1/messages` | Anthropic Messages |
+| `POST /modelkit/chat/v1/messages/count_tokens` | Anthropic token counting |
+| `POST /modelkit/chat/v1/responses` | OpenAI Responses |
+| `ALL /modelkit/chat/v1/responses/<response_id>[/cancel]` | OpenAI Responses sub-resources |
+
+Behavior:
+
+- **Pass-through, no protocol conversion.** Request bodies, response bodies and
+  SSE events are relayed as the upstream produced them. The selected model's
+  backend must speak the requested protocol: the bundled local `llama-server`
+  supports both; remote models need an upstream that offers the protocol.
+- **`model`** works like Chat Completions: use the stable model `id` from
+  `/modelkit/models`; for remote models it is rewritten to the upstream model
+  name. `GET /modelkit/chat/models` remains the model list for all protocols.
+- **Credentials belong to the gateway.** For remote models the client's
+  `Authorization`, `x-api-key` and `api-key` headers are never forwarded; SDKs
+  that insist on an API key can send any placeholder. Anthropic Messages
+  defaults `anthropic-version` to `2023-06-01`; other client headers such as
+  `anthropic-beta` are passed through.
+- **Chat Completions only transforms.** The Chat Completions compatibility
+  shims (SSE re-framing, reasoning field normalization, null-content and
+  `reasoning_content` fixes) are not applied to Messages or Responses traffic.
+  Context-length errors are normalized for Chat Completions and Responses, and
+  forwarded verbatim for Messages so Anthropic clients see the native message.
+- **Streaming** is detected by `Accept: text/event-stream` or `"stream": true`,
+  exactly as for Chat Completions. LLM metrics (first token, tokens per second,
+  completion tokens) understand all three stream formats.
+
+Upstream endpoint resolution for remote models:
+
+- Known official provider hosts use that provider's dedicated endpoint and
+  credential scheme (below). The configured host is preserved, so region
+  specific hosts such as `api.moonshot.cn` / `api.moonshot.ai` keep working for
+  the account's region.
+- Any other host (self-hosted gateways, NewAPI/LiteLLM/OpenRouter style
+  aggregators, local servers) keeps the generic behavior: the request path
+  (`/v1/messages`, `/v1/responses`, ...) is appended to the model's base URL
+  with the usual version-segment handling, and a base URL that ends in
+  `/chat/completions` is reduced to its API root first. Anthropic Messages
+  sends both `x-api-key` and `Authorization: Bearer`; Responses sends
+  `Authorization: Bearer`.
+- On an official host, a protocol the provider does not offer is rejected by the
+  gateway with `400` / `unsupported_protocol` instead of being sent upstream.
+
+| Provider (hosts) | Messages upstream path (credential) | Responses upstream path |
+| --- | --- | --- |
+| OpenAI (`api.openai.com`) | not offered | `/v1/responses` |
+| Anthropic (`api.anthropic.com`) | `/v1/messages` (`x-api-key`) | not offered |
+| DeepSeek (`api.deepseek.com`) | `/anthropic/v1/messages` (`x-api-key`) | `/responses` |
+| Qwen (`dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com`, `dashscope-us.aliyuncs.com`) | `/apps/anthropic/v1/messages` (`x-api-key`) | `/compatible-mode/v1/responses` (adds `x-dashscope-sse: enable` when streaming) |
+| GLM (`open.bigmodel.cn`, `api.z.ai`) | `/api/anthropic/v1/messages` (`x-api-key`) | not offered |
+| Kimi (`api.moonshot.cn`, `api.moonshot.ai`) | `/anthropic/v1/messages` (`Authorization: Bearer`) | `/v1/responses` |
+| MiniMax (`api.minimax.io`, `api.minimaxi.com`) | `/anthropic/v1/messages` (`x-api-key`) | not offered |
+| Doubao (`ark.cn-beijing.volces.com`) | `/api/compatible/v1/messages` (`x-api-key`) | `/api/v3/responses` |
+| Hunyuan (`tokenhub.tencentcloudmaas.com`) | `/v1/messages` (`x-api-key`) | `/v1/responses` |
+
+Limitations:
+
+- Platform (AgentOS cloud) models are served by an upstream that only offers
+  Chat Completions, so Messages / Responses requests for them fail with the
+  upstream's own `404`. Use `/modelkit/chat/v1/chat/completions` for those.
+- `GET` / `DELETE` / `cancel` on `/v1/responses/<response_id>` carry no `model`
+  field, so they are sent to the default local chat service, not to the remote
+  model that created the response.
+
+Anthropic Messages example:
+
+```bash
+curl -X POST http://localhost:8888/modelkit/chat/v1/messages \
+  -H 'Content-Type: application/json' \
+  -H 'anthropic-version: 2023-06-01' \
+  -d '{
+    "model": "7f3a91c2de4b",
+    "max_tokens": 256,
+    "messages": [
+      {"role": "user", "content": "Write a one-sentence product tagline."}
+    ]
+  }'
+```
+
+```json
+{
+  "id": "msg_001",
+  "type": "message",
+  "role": "assistant",
+  "model": "Qwen 3 8B",
+  "content": [
+    {
+      "type": "text",
+      "text": "AgentOS turns local and remote AI capabilities into one programmable workspace."
+    }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {"input_tokens": 18, "output_tokens": 14}
+}
+```
+
+OpenAI Responses example:
+
+```bash
+curl -X POST http://localhost:8888/modelkit/chat/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "7f3a91c2de4b",
+    "input": "Write a one-sentence product tagline."
+  }'
+```
+
+```json
+{
+  "id": "resp_001",
+  "object": "response",
+  "status": "completed",
+  "model": "Qwen 3 8B",
+  "output": [
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "AgentOS turns local and remote AI capabilities into one programmable workspace."
+        }
+      ]
+    }
+  ],
+  "usage": {"input_tokens": 18, "output_tokens": 14, "total_tokens": 32}
+}
+```
+
+SDK configuration:
+
+```python
+# Anthropic SDK / Claude Code (ANTHROPIC_BASE_URL=http://localhost:8888/modelkit/chat)
+from anthropic import Anthropic
+
+client = Anthropic(base_url="http://localhost:8888/modelkit/chat", api_key="not-needed")
+client.messages.create(
+    model="7f3a91c2de4b",
+    max_tokens=256,
+    messages=[{"role": "user", "content": "Hello"}],
+)
+
+# OpenAI SDK, Responses API
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8888/modelkit/chat/v1", api_key="not-needed")
+client.responses.create(model="7f3a91c2de4b", input="Hello")
 ```
 
 #### ALL /modelkit/embedding
@@ -3218,8 +3381,27 @@ If a backend connection error occurs, returns `502`:
 }
 ```
 
+Errors generated by the gateway itself follow the native error shape of the
+requested protocol, so SDKs can parse them. For Anthropic Messages (`503`
+shown; a connection failure is a `502`, a protocol the official provider host
+does not offer is a `400`):
+
+```json
+{
+  "type": "error",
+  "error": {
+    "type": "api_error",
+    "message": "Model \"qwen3-8b\" unavailable"
+  }
+}
+```
+
+For OpenAI Responses the body is `{"error": {"message", "type", "code"}, "service"}`;
+`code` is `service_unavailable`, `backend_unavailable` or `unsupported_protocol`.
+
 If the upstream reports a context-window overflow, ModelKit normalizes common
-provider-specific errors to `400`:
+provider-specific errors to `400` (Chat Completions and Responses; Anthropic
+Messages errors are forwarded verbatim):
 
 ```json
 {

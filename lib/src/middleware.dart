@@ -20,7 +20,8 @@ Middleware cors() {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers':
-        'Origin, Content-Type, Accept, Authorization',
+        'Origin, Content-Type, Accept, Authorization, x-api-key, '
+        'anthropic-version, anthropic-beta',
     'Access-Control-Max-Age': '86400',
   };
 

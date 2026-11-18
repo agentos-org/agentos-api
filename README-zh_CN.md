@@ -313,6 +313,8 @@ Desktop 仅向持有内部凭据的本机 Harness 列出后端在线且至少一
 - `GET /modelkit/models` - 基于任务的模型列表
 - `GET /modelkit/chat/models` - OpenAI 兼容的 chat 模型列表
 - `ALL /modelkit/chat/*` - 文本/视觉生成（chat completions）
+- `POST /modelkit/chat/v1/messages` - Anthropic Messages API（另有 `/messages/count_tokens`）
+- `POST /modelkit/chat/v1/responses` - OpenAI Responses API
 - `ALL /modelkit/embedding/*` - 文本嵌入
 - `ALL /modelkit/asr/*` - 语音转文本
 - `ALL /modelkit/tts/*` - 文本转语音
@@ -322,6 +324,13 @@ Desktop 仅向持有内部凭据的本机 Harness 列出后端在线且至少一
 - `PUT /modelkit/app-models/<id>` - 更新应用注册的模型
 - `DELETE /modelkit/app-models/<id>` - 注销应用注册的模型
 - `POST /modelkit/app-models/<id>/toggle` - 切换应用注册模型的启用/禁用状态
+
+chat 路由支持三种协议，由请求路径决定：OpenAI Chat Completions（默认）、Anthropic
+Messages（`/v1/messages`）和 OpenAI Responses（`/v1/responses`）。Messages 与 Responses
+按原样转发、不做协议转换：本地 `llama-server` 两者都支持，远程模型则需要上游提供该协议。
+官方 provider 域名（OpenAI、Anthropic、DeepSeek、Qwen、GLM、Kimi、MiniMax、Doubao、
+Hunyuan）会映射到各自专用的端点和凭证方式；其他域名则把请求路径拼接到模型 base URL 之后。
+平台模型只提供 Chat Completions。详见 [API-zh_CN.md](API-zh_CN.md#anthropic-messages-与-openai-responses)。
 
 `app-models` 的写接口（`POST` / `PUT` / `DELETE` / `toggle`）需要携带
 `POST /appkit/register` 返回的 AppKit Bearer token，并且模型只能由注册它的 bundle

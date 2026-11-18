@@ -43,6 +43,8 @@ export 'src/services/toolkit/app_open_tool_contract.dart';
 export 'src/services/toolkit/app_open_tool_channel.dart';
 export 'src/services/harnesskit/harnesskit_client.dart';
 export 'src/services/modelkit/model_client.dart';
+export 'src/services/modelkit/model_protocol.dart';
+export 'src/services/modelkit/protocol_endpoint_resolver.dart';
 export 'src/services/modelkit/app_model_id.dart';
 export 'src/services/modelkit/model_resolver.dart';
 export 'src/services/modelkit/model_list_guard.dart';

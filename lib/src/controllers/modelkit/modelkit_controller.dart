@@ -9,6 +9,7 @@ import '../../middleware.dart';
 import '../../services/modelkit/app_model_id.dart';
 import '../../services/modelkit/model_client.dart';
 import '../../services/modelkit/model_list_guard.dart';
+import '../../services/modelkit/model_protocol.dart';
 import '../../services/appkit/appkit_service.dart';
 
 /// Request error of the app model write APIs: carries an HTTP status code, which each handler converts uniformly into a JSON response.
@@ -376,7 +377,24 @@ class ModelKitController {
         headers: response.headers,
       );
     } on Exception catch (error) {
-      return Response(502, body: 'Model proxy error: $error');
+      final protocol = task == ModelTask.chat
+          ? detectModelProtocol(path)
+          : ModelProtocol.chatCompletions;
+      if (protocol == ModelProtocol.chatCompletions) {
+        return Response(502, body: 'Model proxy error: $error');
+      }
+      // Responses / Messages SDKs expect their native JSON error shape.
+      return Response(
+        502,
+        body: jsonEncode(
+          protocol.errorBody(
+            message: 'Model proxy error: $error',
+            type: 'server_error',
+            code: 'backend_unavailable',
+          ),
+        ),
+        headers: const {'content-type': 'application/json'},
+      );
     }
   }
 

@@ -43,7 +43,8 @@ class SystemController {
           'RagKit API (RAG knowledge/query, requires Token)',
       '${ApiConfig.appkitPath}/*': 'AppKit API (App registration/subscription)',
       '${ApiConfig.toolkitPath}/*': 'ToolKit API (requires Token)',
-      '${ApiConfig.modelChatPath}/*': 'Chat/vision generation',
+      '${ApiConfig.modelChatPath}/*':
+          'Chat/vision generation (Chat Completions, Responses, Messages)',
       '${ApiConfig.modelEmbeddingPath}/*': 'Text embedding',
       '${ApiConfig.modelAsrPath}/*': 'Speech-to-text',
       '${ApiConfig.modelTtsPath}/*': 'Text-to-speech',

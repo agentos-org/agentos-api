@@ -341,6 +341,8 @@ identified by `capabilities.vision` on the resolved model.
 - `GET /modelkit/models` - Task-oriented model listing
 - `GET /modelkit/chat/models` - OpenAI-compatible chat model listing
 - `ALL /modelkit/chat/*` - Text/vision generation (chat completions)
+- `POST /modelkit/chat/v1/messages` - Anthropic Messages API (also `/messages/count_tokens`)
+- `POST /modelkit/chat/v1/responses` - OpenAI Responses API
 - `ALL /modelkit/embedding/*` - Text embeddings
 - `ALL /modelkit/asr/*` - Speech-to-text
 - `ALL /modelkit/tts/*` - Text-to-speech
@@ -350,6 +352,16 @@ identified by `capabilities.vision` on the resolved model.
 - `PUT /modelkit/app-models/<id>` - Update an app-registered model
 - `DELETE /modelkit/app-models/<id>` - Unregister an app-registered model
 - `POST /modelkit/app-models/<id>/toggle` - Toggle an app-registered model's disabled state
+
+The chat route speaks three protocols, selected by the request path: OpenAI
+Chat Completions (default), Anthropic Messages (`/v1/messages`) and OpenAI
+Responses (`/v1/responses`). Messages and Responses are relayed without protocol
+conversion: the local `llama-server` supports both, and remote models need an
+upstream that offers the protocol. Official provider hosts (OpenAI, Anthropic,
+DeepSeek, Qwen, GLM, Kimi, MiniMax, Doubao, Hunyuan) are mapped to their
+dedicated endpoints and credential schemes; other hosts get the request path
+appended to the model's base URL. Platform models only offer Chat Completions.
+See [API.md](API.md#anthropic-messages-and-openai-responses) for details.
 
 The `app-models` write endpoints (`POST` / `PUT` / `DELETE` / `toggle`) require
 the AppKit Bearer token from `POST /appkit/register`, and a model can only be

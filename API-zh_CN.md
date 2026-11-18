@@ -2325,6 +2325,9 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `GET /modelkit/chat/v1/models` | `/modelkit/chat/models` 的别名 |
 | `ALL /modelkit/chat` | 转发到 chat 默认端点（`/chat/completions`） |
 | `ALL /modelkit/chat/*` | 转发到自定义 chat 上游路径 |
+| `POST /modelkit/chat/v1/messages` | Anthropic Messages API（见 [Anthropic Messages 与 OpenAI Responses](#anthropic-messages-与-openai-responses)） |
+| `POST /modelkit/chat/v1/messages/count_tokens` | Anthropic token 计数 |
+| `POST /modelkit/chat/v1/responses` | OpenAI Responses API |
 | `ALL /modelkit/embedding` | 转发到 embedding 默认端点（`/embeddings`） |
 | `ALL /modelkit/embedding/*` | 转发到自定义 embedding 上游路径 |
 | `ALL /modelkit/asr` | 转发到 ASR 默认端点（`/audio/transcriptions`） |
@@ -2612,6 +2615,149 @@ data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}
 data: {"choices":[{"index":0,"delta":{"content":"依赖服务就绪情况"}}]}
 
 data: [DONE]
+```
+
+#### Anthropic Messages 与 OpenAI Responses
+
+除 OpenAI Chat Completions 外，`/modelkit/chat/*` 还可以转发 **Anthropic Messages**
+API 和 **OpenAI Responses** API，因此 Anthropic SDK、Claude Code 以及 OpenAI Responses
+客户端都可以直接使用 AgentOS 的任意 chat 模型。协议由请求路径决定：
+
+| 路径 | 协议 |
+| --- | --- |
+| `/modelkit/chat`、`/modelkit/chat/v1/chat/completions` | OpenAI Chat Completions（默认） |
+| `POST /modelkit/chat/v1/messages` | Anthropic Messages |
+| `POST /modelkit/chat/v1/messages/count_tokens` | Anthropic token 计数 |
+| `POST /modelkit/chat/v1/responses` | OpenAI Responses |
+| `ALL /modelkit/chat/v1/responses/<response_id>[/cancel]` | OpenAI Responses 子资源 |
+
+行为说明：
+
+- **纯透传，不做协议转换。** 请求体、响应体和 SSE 事件按上游原样转发。所选模型的后端
+  必须支持所请求的协议：内置的本地 `llama-server` 两者都支持；远程模型需要上游提供该协议。
+- **`model`** 与 Chat Completions 一致：使用 `/modelkit/models` 中的稳定模型 `id`，远程模型
+  会被改写为上游模型名。所有协议共用 `GET /modelkit/chat/models` 作为模型列表。
+- **凭证由网关持有。** 对远程模型，客户端的 `Authorization`、`x-api-key`、`api-key` 请求头
+  不会被转发；强制要求 API Key 的 SDK 可以填任意占位值。Anthropic Messages 在客户端未指定时
+  默认使用 `anthropic-version: 2023-06-01`；`anthropic-beta` 等其他客户端请求头会透传。
+- **Chat Completions 的兼容处理只作用于 Chat Completions。** SSE 重组、reasoning 字段规范化、
+  null content 与 `reasoning_content` 修补都不会作用于 Messages / Responses 流量。上下文超限错误
+  对 Chat Completions 和 Responses 做规范化；对 Messages 原样转发，以便 Anthropic 客户端看到原生报错。
+- **流式** 的判定方式与 Chat Completions 相同（`Accept: text/event-stream` 或 `"stream": true`）。
+  LLM 指标（首 token、tokens/s、completion tokens）支持三种流格式。
+
+远程模型的上游端点解析：
+
+- 已知的官方 provider 域名使用该 provider 专用的端点和凭证方式（见下表）。网关保留配置的域名，
+  因此 `api.moonshot.cn` / `api.moonshot.ai` 这类区域域名仍使用账号所属区域。
+- 其他域名（自建网关、NewAPI/LiteLLM/OpenRouter 等聚合网关、本地服务）保持通用行为：把请求路径
+  （`/v1/messages`、`/v1/responses` 等）按常规版本段规则拼接到模型 base URL 之后；以
+  `/chat/completions` 结尾的 base URL 会先还原为 API 根路径。Anthropic Messages 同时发送
+  `x-api-key` 和 `Authorization: Bearer`；Responses 发送 `Authorization: Bearer`。
+- 官方域名上请求 provider 不提供的协议时，网关直接返回 `400` / `unsupported_protocol`，不会发往上游。
+
+| Provider（域名） | Messages 上游路径（凭证） | Responses 上游路径 |
+| --- | --- | --- |
+| OpenAI (`api.openai.com`) | 不提供 | `/v1/responses` |
+| Anthropic (`api.anthropic.com`) | `/v1/messages`（`x-api-key`） | 不提供 |
+| DeepSeek (`api.deepseek.com`) | `/anthropic/v1/messages`（`x-api-key`） | `/responses` |
+| Qwen (`dashscope.aliyuncs.com`、`dashscope-intl.aliyuncs.com`、`dashscope-us.aliyuncs.com`) | `/apps/anthropic/v1/messages`（`x-api-key`） | `/compatible-mode/v1/responses`（流式时附带 `x-dashscope-sse: enable`） |
+| GLM (`open.bigmodel.cn`、`api.z.ai`) | `/api/anthropic/v1/messages`（`x-api-key`） | 不提供 |
+| Kimi (`api.moonshot.cn`、`api.moonshot.ai`) | `/anthropic/v1/messages`（`Authorization: Bearer`） | `/v1/responses` |
+| MiniMax (`api.minimax.io`、`api.minimaxi.com`) | `/anthropic/v1/messages`（`x-api-key`） | 不提供 |
+| Doubao (`ark.cn-beijing.volces.com`) | `/api/compatible/v1/messages`（`x-api-key`） | `/api/v3/responses` |
+| Hunyuan (`tokenhub.tencentcloudmaas.com`) | `/v1/messages`（`x-api-key`） | `/v1/responses` |
+
+限制：
+
+- 平台（AgentOS 云端）模型的上游只提供 Chat Completions，因此对其发起 Messages / Responses
+  请求会得到上游自身的 `404`。这类模型请使用 `/modelkit/chat/v1/chat/completions`。
+- `/v1/responses/<response_id>` 上的 `GET` / `DELETE` / `cancel` 请求不带 `model` 字段，会被发送到
+  默认的本地 chat 服务，而不是创建该 response 的远程模型。
+
+Anthropic Messages 示例：
+
+```bash
+curl -X POST http://localhost:8888/modelkit/chat/v1/messages \
+  -H 'Content-Type: application/json' \
+  -H 'anthropic-version: 2023-06-01' \
+  -d '{
+    "model": "7f3a91c2de4b",
+    "max_tokens": 256,
+    "messages": [
+      {"role": "user", "content": "写一句产品标语。"}
+    ]
+  }'
+```
+
+```json
+{
+  "id": "msg_001",
+  "type": "message",
+  "role": "assistant",
+  "model": "Qwen 3 8B",
+  "content": [
+    {
+      "type": "text",
+      "text": "AgentOS 将本地与远程 AI 能力整合为一个可编程工作空间。"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "usage": {"input_tokens": 18, "output_tokens": 14}
+}
+```
+
+OpenAI Responses 示例：
+
+```bash
+curl -X POST http://localhost:8888/modelkit/chat/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "7f3a91c2de4b",
+    "input": "写一句产品标语。"
+  }'
+```
+
+```json
+{
+  "id": "resp_001",
+  "object": "response",
+  "status": "completed",
+  "model": "Qwen 3 8B",
+  "output": [
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "AgentOS 将本地与远程 AI 能力整合为一个可编程工作空间。"
+        }
+      ]
+    }
+  ],
+  "usage": {"input_tokens": 18, "output_tokens": 14, "total_tokens": 32}
+}
+```
+
+SDK 配置：
+
+```python
+# Anthropic SDK / Claude Code（ANTHROPIC_BASE_URL=http://localhost:8888/modelkit/chat）
+from anthropic import Anthropic
+
+client = Anthropic(base_url="http://localhost:8888/modelkit/chat", api_key="not-needed")
+client.messages.create(
+    model="7f3a91c2de4b",
+    max_tokens=256,
+    messages=[{"role": "user", "content": "你好"}],
+)
+
+# OpenAI SDK，Responses API
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8888/modelkit/chat/v1", api_key="not-needed")
+client.responses.create(model="7f3a91c2de4b", input="你好")
 ```
 
 #### ALL /modelkit/embedding
@@ -3103,8 +3249,24 @@ curl -X POST http://localhost:8888/modelkit/app-models/6f78dcce6717/toggle \
 }
 ```
 
+网关自身产生的错误会采用所请求协议的原生错误结构，便于 SDK 解析。Anthropic Messages 的示例
+（以 `503` 为例；连接失败为 `502`，官方域名不提供所请求协议时为 `400`）：
+
+```json
+{
+  "type": "error",
+  "error": {
+    "type": "api_error",
+    "message": "Model \"qwen3-8b\" unavailable"
+  }
+}
+```
+
+OpenAI Responses 的响应体为 `{"error": {"message", "type", "code"}, "service"}`；
+`code` 取值为 `service_unavailable`、`backend_unavailable` 或 `unsupported_protocol`。
+
 如果上游返回上下文窗口超限错误，ModelKit 会将常见 provider-specific 错误规范化为
-`400`：
+`400`（适用于 Chat Completions 和 Responses；Anthropic Messages 错误原样转发）：
 
 ```json
 {

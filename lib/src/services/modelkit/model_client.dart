@@ -9,8 +9,11 @@ import 'package:unique_id_dart/unique_id_dart.dart';
 import '../../config.dart';
 import '../../locator.dart';
 import '../../middleware.dart';
+import 'model_protocol.dart';
 import 'model_resolver.dart';
+import 'protocol_endpoint_resolver.dart';
 import 'sse_normalizer.dart';
+import 'stream_usage_parser.dart';
 
 /// Response returned by [ModelClient.send].
 class ModelClientResponse {
@@ -127,6 +130,10 @@ extension ModelTaskX on ModelTask {
 class ModelClient {
   static const int _errorBodyPreviewLimit = 512;
 
+  /// `anthropic-version` sent to Anthropic Messages upstreams when the client
+  /// did not specify one.
+  static const String _defaultAnthropicVersion = '2023-06-01';
+
   ModelClient({
     HttpClient? httpClient,
     AgentOSServiceLocator? serviceLocator,
@@ -156,6 +163,13 @@ class ModelClient {
     final stopwatch = Stopwatch()..start();
     final requestStartTime = DateTime.now();
 
+    // Chat requests may speak OpenAI Chat Completions, OpenAI Responses or
+    // Anthropic Messages; the path decides. Bodies are never converted between
+    // protocols, only forwarded.
+    final protocol = task == ModelTask.chat
+        ? detectModelProtocol(path)
+        : ModelProtocol.chatCompletions;
+
     var modelIdentifier = _extractModelName(body);
     var baseUrl = _extractBaseUrl(body);
 
@@ -184,15 +198,19 @@ class ModelClient {
       resolvedModel: resolvedModel,
       upstreamModel: modelName,
     );
-    requestBody = _injectReasoningContentPlaceholder(
-      requestBody,
-      task: task,
-      modelName: modelName,
-    );
-    requestBody = _normalizeNullContentInToolCallMessages(
-      requestBody,
-      task: task,
-    );
+    // The compatibility shims below rewrite Chat Completions `messages`; the
+    // Responses and Messages schemas are forwarded untouched.
+    if (protocol == ModelProtocol.chatCompletions) {
+      requestBody = _injectReasoningContentPlaceholder(
+        requestBody,
+        task: task,
+        modelName: modelName,
+      );
+      requestBody = _normalizeNullContentInToolCallMessages(
+        requestBody,
+        task: task,
+      );
+    }
 
     if (kernel != null && modelName != null) {
       metrics = kernel.createLlmMetrics(
@@ -208,16 +226,47 @@ class ModelClient {
 
     final Uri uri;
     final bool isRemoteRoute;
+    final ProtocolRoute protocolRoute;
     String? remoteApiKey;
 
     if (resolvedModel != null && resolvedModel.isRemote) {
       isRemoteRoute = true;
-      uri = _buildUri(
-        Uri.parse(resolvedModel.baseUrl!),
-        path,
-        queryParameters,
-        task: task,
+      final remoteBaseUri = Uri.parse(resolvedModel.baseUrl!);
+      protocolRoute = resolveProtocolRoute(
+        protocol: protocol,
+        baseUri: remoteBaseUri,
+        requestPath: path,
+        stream: streamResponse,
       );
+      if (protocolRoute.isUnsupported) {
+        stopwatch.stop();
+        final message = protocolRoute.unsupportedMessage!;
+        metrics?.failed(message);
+        requestLogger.warning(
+          'Model proxy rejected unsupported protocol: '
+          'task=${task.wireName} '
+          'model=${modelName ?? '-'} '
+          'protocol=${protocol.wireName} '
+          'host=${remoteBaseUri.host}',
+        );
+        return _gatewayErrorResponse(
+          task: task,
+          protocol: protocol,
+          statusCode: 400,
+          message: message,
+          type: 'invalid_request_error',
+          code: 'unsupported_protocol',
+        );
+      }
+      uri =
+          protocolRoute.uri ??
+          _buildUri(
+            remoteBaseUri,
+            path,
+            queryParameters,
+            task: task,
+            protocol: protocol,
+          );
       remoteApiKey = resolvedModel.apiKey;
       if ((remoteApiKey == null || remoteApiKey.isEmpty) && kernel != null) {
         final availableConfig = kernel.getAvailableLlmConfig();
@@ -227,6 +276,7 @@ class ModelClient {
       }
     } else {
       isRemoteRoute = false;
+      protocolRoute = const ProtocolRoute();
       final port = await _lookupServicePort(
         task,
         resolvedModel?.id ?? modelIdentifier,
@@ -237,23 +287,23 @@ class ModelClient {
             ? 'Model "$modelIdentifier" unavailable'
             : '${task.displayName} service unavailable';
         metrics?.failed(errorMsg);
-        return ModelClientResponse(
+        return _gatewayErrorResponse(
+          task: task,
+          protocol: protocol,
           statusCode: 503,
-          headers: const {'content-type': 'application/json'},
-          bodyBytes: utf8.encode(
-            jsonEncode({
-              'error': {
-                'message': errorMsg,
-                'type': 'server_error',
-                'code': 'service_unavailable',
-              },
-              'service': task.serviceKey,
-            }),
-          ),
+          message: errorMsg,
+          type: 'server_error',
+          code: 'service_unavailable',
         );
       }
       final baseUri = Uri.parse(ApiConfig.getInternalUrl(port));
-      uri = _buildUri(baseUri, path, queryParameters, task: task);
+      uri = _buildUri(
+        baseUri,
+        path,
+        queryParameters,
+        task: task,
+        protocol: protocol,
+      );
     }
 
     try {
@@ -267,12 +317,23 @@ class ModelClient {
       // listened to". Forcing a fresh connection per request eliminates that
       // class of corruption.
       request.persistentConnection = false;
-      _applyRequestHeaders(request, headers, stripAuth: isRemoteRoute);
-      if (isRemoteRoute && remoteApiKey != null && remoteApiKey.isNotEmpty) {
-        request.headers.set(
-          'Authorization',
-          'Bearer $remoteApiKey',
-          preserveHeaderCase: true,
+      // On remote routes the gateway owns the credentials. Non-chat protocols
+      // also drop the client's API-key style headers (Anthropic SDKs always
+      // send a placeholder `x-api-key`) so they never reach a third party.
+      _applyRequestHeaders(
+        request,
+        headers,
+        stripAuth: isRemoteRoute,
+        stripApiKeyHeaders:
+            isRemoteRoute && protocol != ModelProtocol.chatCompletions,
+      );
+      if (isRemoteRoute) {
+        _applyRemoteCredentials(
+          request,
+          apiKey: remoteApiKey,
+          route: protocolRoute,
+          protocol: protocol,
+          inboundHeaders: headers,
         );
       }
       if (requestBody != null && requestBody.isNotEmpty) {
@@ -296,10 +357,11 @@ class ModelClient {
           buf.addAll(data);
           return buf;
         });
-        final normalized = _normalizeContextSizeError(
-          errorBytes,
-          response.statusCode,
-        );
+        // Anthropic clients (e.g. Claude Code) parse the native error text, so
+        // Messages errors are forwarded verbatim.
+        final normalized = protocol == ModelProtocol.messages
+            ? null
+            : _normalizeContextSizeError(errorBytes, response.statusCode);
         if (normalized != null) {
           stopwatch.stop();
           metrics?.failed('context_length_exceeded');
@@ -321,11 +383,15 @@ class ModelClient {
         // Re-frame quirky upstream chat SSE into canonical OpenAI before it
         // reaches the client, so third-party apps only need vanilla OpenAI
         // compatibility (see [_normalizeChatSseStream]).
-        final Stream<List<int>> upstream = task == ModelTask.chat
+        // Responses and Messages streams are already canonical for their own
+        // SDKs and must not be re-framed as Chat Completions chunks.
+        final Stream<List<int>> upstream =
+            task == ModelTask.chat && protocol == ModelProtocol.chatCompletions
             ? normalizeChatSseStream(response)
             : response;
         final monitoredStream = _createMonitoredStream(
           metrics: metrics,
+          protocol: protocol,
           stream: upstream,
           startStopwatch: stopwatch,
           requestStartTime: requestStartTime,
@@ -354,10 +420,9 @@ class ModelClient {
           'bodyPreview="${_truncateForLog(_decodeResponseBody(bytes))}"',
         );
 
-        final normalized = _normalizeContextSizeError(
-          bytes,
-          response.statusCode,
-        );
+        final normalized = protocol == ModelProtocol.messages
+            ? null
+            : _normalizeContextSizeError(bytes, response.statusCode);
         if (normalized != null) {
           stopwatch.stop();
           metrics?.failed('context_length_exceeded');
@@ -376,7 +441,10 @@ class ModelClient {
       // Normalize a non-streaming chat completion body to OpenAI-canonical
       // shape (reasoning field name, tool-call deltas) for the same reason
       // the streaming path is normalized.
-      final responseBytes = task == ModelTask.chat && response.statusCode < 400
+      final responseBytes =
+          task == ModelTask.chat &&
+              protocol == ModelProtocol.chatCompletions &&
+              response.statusCode < 400
           ? normalizeChatJsonBody(bytes)
           : bytes;
 
@@ -399,22 +467,47 @@ class ModelClient {
         stackTrace,
       );
 
-      return ModelClientResponse(
+      return _gatewayErrorResponse(
+        task: task,
+        protocol: protocol,
         statusCode: 502,
-        headers: const {'content-type': 'application/json'},
-        bodyBytes: utf8.encode(
-          jsonEncode({
-            'error': {
-              'message': e.toString(),
-              'type': 'server_error',
-              'code': 'backend_unavailable',
-            },
-            'service': task.serviceKey,
-            'message': e.toString(),
-          }),
-        ),
+        message: e.toString(),
+        type: 'server_error',
+        code: 'backend_unavailable',
+        legacyMessageField: true,
       );
     }
+  }
+
+  /// Builds an error response generated by the gateway itself (not relayed
+  /// from an upstream).
+  ///
+  /// The body follows the native error shape of [protocol] so SDKs of that
+  /// protocol can parse it. Chat Completions and Responses bodies keep the
+  /// gateway's `service` field; [legacyMessageField] additionally mirrors the
+  /// message at the top level, as Chat Completions clients of this gateway
+  /// have always received it.
+  ModelClientResponse _gatewayErrorResponse({
+    required ModelTask task,
+    required ModelProtocol protocol,
+    required int statusCode,
+    required String message,
+    required String type,
+    required String code,
+    bool legacyMessageField = false,
+  }) {
+    final body = protocol.errorBody(message: message, type: type, code: code);
+    if (protocol != ModelProtocol.messages) {
+      body['service'] = task.serviceKey;
+      if (legacyMessageField && protocol == ModelProtocol.chatCompletions) {
+        body['message'] = message;
+      }
+    }
+    return ModelClientResponse(
+      statusCode: statusCode,
+      headers: const {'content-type': 'application/json'},
+      bodyBytes: utf8.encode(jsonEncode(body)),
+    );
   }
 
   /// Resolves a port for [task] from the service locator.
@@ -425,6 +518,7 @@ class ModelClient {
   /// Wraps the upstream stream with token-counting instrumentation.
   Stream<List<int>> _createMonitoredStream({
     required LlmMetrics? metrics,
+    required ModelProtocol protocol,
     required Stream<List<int>> stream,
     required Stopwatch startStopwatch,
     required DateTime requestStartTime,
@@ -440,7 +534,7 @@ class ModelClient {
     return stream.transform(
       StreamTransformer<List<int>, List<int>>.fromHandlers(
         handleData: (data, sink) {
-          final parseResult = _parseSSETokens(data, buffer);
+          final parseResult = parseStreamUsage(protocol, data, buffer);
           var tokens = parseResult.incrementalTokens;
           final absoluteCompletionTokens = parseResult.absoluteCompletionTokens;
           if (absoluteCompletionTokens != null) {
@@ -482,78 +576,6 @@ class ModelClient {
           sink.close();
         },
       ),
-    );
-  }
-
-  _SSEParseResult _parseSSETokens(List<int> data, StringBuffer buffer) {
-    int incrementalTokens = 0;
-    int? absoluteCompletionTokens;
-    bool hasContent = false;
-
-    try {
-      final text = utf8.decode(data, allowMalformed: true);
-      buffer.write(text);
-
-      final content = buffer.toString();
-      final events = content.split('\n\n');
-      buffer.clear();
-      if (!content.endsWith('\n\n') && events.isNotEmpty) {
-        buffer.write(events.removeLast());
-      }
-
-      for (final event in events) {
-        if (event.trim().isEmpty) continue;
-        final lines = event.split('\n');
-        for (final line in lines) {
-          if (line.startsWith('data:')) {
-            final jsonStr = line.substring(5).trim();
-            if (jsonStr == '[DONE]') continue;
-            try {
-              final json = jsonDecode(jsonStr) as Map<String, dynamic>;
-              final usage = json['usage'] as Map<String, dynamic>?;
-              if (usage != null) {
-                final completionTokens = usage['completion_tokens'];
-                if (completionTokens is int && completionTokens > 0) {
-                  final previous = absoluteCompletionTokens ?? 0;
-                  if (completionTokens > previous) {
-                    absoluteCompletionTokens = completionTokens;
-                  }
-                  hasContent = true;
-                  continue;
-                }
-              }
-              final choices = json['choices'] as List<dynamic>?;
-              if (choices != null && choices.isNotEmpty) {
-                for (final choice in choices) {
-                  if (choice is Map<String, dynamic>) {
-                    final delta = choice['delta'] as Map<String, dynamic>?;
-                    if (delta != null && delta.containsKey('content')) {
-                      final content = delta['content'];
-                      if (content != null && content.toString().isNotEmpty) {
-                        incrementalTokens++;
-                        hasContent = true;
-                      }
-                    }
-                  }
-                }
-              }
-            } catch (_) {
-              // ignore parse error
-            }
-          }
-        }
-      }
-    } catch (_) {
-      if (data.isNotEmpty) {
-        incrementalTokens = 1;
-        hasContent = true;
-      }
-    }
-
-    return _SSEParseResult(
-      incrementalTokens: incrementalTokens,
-      absoluteCompletionTokens: absoluteCompletionTokens,
-      hasContent: hasContent,
     );
   }
 
@@ -635,8 +657,15 @@ class ModelClient {
     String path,
     Map<String, String>? queryParameters, {
     required ModelTask task,
+    ModelProtocol protocol = ModelProtocol.chatCompletions,
   }) {
-    final joinedPath = _resolveUpstreamPath(baseUri.path, path, task);
+    // A base URL that already points at the chat completions endpoint would
+    // otherwise be used verbatim; for Responses / Messages requests it has to
+    // be reduced to its API root first.
+    final basePath = protocol == ModelProtocol.chatCompletions
+        ? baseUri.path
+        : _stripChatCompletionsSuffix(baseUri.path);
+    final joinedPath = _resolveUpstreamPath(basePath, path, task);
     return baseUri.replace(
       path: joinedPath,
       queryParameters: (queryParameters == null || queryParameters.isEmpty)
@@ -645,10 +674,21 @@ class ModelClient {
     );
   }
 
+  /// Removes a trailing `/chat/completions` from [path] (and a trailing slash).
+  String _stripChatCompletionsSuffix(String path) {
+    final normalized = _normalizeBasePath(path);
+    const suffix = '/chat/completions';
+    if (normalized.endsWith(suffix)) {
+      return normalized.substring(0, normalized.length - suffix.length);
+    }
+    return normalized;
+  }
+
   void _applyRequestHeaders(
     HttpClientRequest request,
     Map<String, String>? headers, {
     bool stripAuth = false,
+    bool stripApiKeyHeaders = false,
   }) {
     if (headers == null) return;
     headers.forEach((name, value) {
@@ -656,9 +696,59 @@ class ModelClient {
       if (_isHopByHopHeader(lowerName) ||
           lowerName == 'host' ||
           lowerName == 'content-length' ||
-          (stripAuth && lowerName == 'authorization')) {
+          (stripAuth && lowerName == 'authorization') ||
+          (stripApiKeyHeaders &&
+              (lowerName == 'x-api-key' || lowerName == 'api-key'))) {
         return;
       }
+      request.headers.set(name, value, preserveHeaderCase: true);
+    });
+  }
+
+  /// Applies the gateway-owned credentials and protocol headers to a request
+  /// sent to a remote upstream.
+  ///
+  /// Chat Completions keeps its historical behavior: `Authorization: Bearer`
+  /// only. For the other protocols [route] decides between `Authorization`,
+  /// `x-api-key` or both. Anthropic Messages additionally requires an
+  /// `anthropic-version` header, defaulted when the client did not send one.
+  void _applyRemoteCredentials(
+    HttpClientRequest request, {
+    required String? apiKey,
+    required ProtocolRoute route,
+    required ModelProtocol protocol,
+    required Map<String, String>? inboundHeaders,
+  }) {
+    if (apiKey != null && apiKey.isNotEmpty) {
+      final auth = route.auth;
+      if (auth == UpstreamAuth.bearer || auth == UpstreamAuth.both) {
+        request.headers.set(
+          'Authorization',
+          'Bearer $apiKey',
+          preserveHeaderCase: true,
+        );
+      }
+      if (auth == UpstreamAuth.xApiKey || auth == UpstreamAuth.both) {
+        request.headers.set('x-api-key', apiKey, preserveHeaderCase: true);
+      }
+    }
+
+    if (protocol == ModelProtocol.messages) {
+      final clientSentVersion =
+          inboundHeaders?.keys.any(
+            (name) => name.toLowerCase() == 'anthropic-version',
+          ) ??
+          false;
+      if (!clientSentVersion) {
+        request.headers.set(
+          'anthropic-version',
+          _defaultAnthropicVersion,
+          preserveHeaderCase: true,
+        );
+      }
+    }
+
+    route.headers.forEach((name, value) {
       request.headers.set(name, value, preserveHeaderCase: true);
     });
   }
@@ -1167,17 +1257,6 @@ class _TokenCountResult {
   final int? requested;
   final int? limit;
   const _TokenCountResult({this.requested, this.limit});
-}
-
-class _SSEParseResult {
-  final int incrementalTokens;
-  final int? absoluteCompletionTokens;
-  final bool hasContent;
-  const _SSEParseResult({
-    required this.incrementalTokens,
-    this.absoluteCompletionTokens,
-    required this.hasContent,
-  });
 }
 
 /// Descriptor for a model family that requires `reasoning_content` to be
