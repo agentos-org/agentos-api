@@ -148,6 +148,8 @@ class ModelKitController {
           if (model.appBundleId != null) 'appBundleId': model.appBundleId,
           if (model.isAppModel && (model.appName ?? '').isNotEmpty)
             'appName': model.appName,
+          // Benefit card models stay `platform`; the flat fields tell which card they belong to.
+          ...model.benefitCardJson,
         });
       }
 

@@ -7,6 +7,9 @@ LlmModelInfo _model({
   bool isAppModel = false,
   String? appBundleId,
   String? appName,
+  bool isBenefitCard = false,
+  String? benefitCardId,
+  String? benefitCardName,
 }) {
   return LlmModelInfo(
     id: 'm',
@@ -27,6 +30,9 @@ LlmModelInfo _model({
     isAppModel: isAppModel,
     appBundleId: appBundleId,
     appName: appName,
+    isBenefitCard: isBenefitCard,
+    benefitCardId: benefitCardId,
+    benefitCardName: benefitCardName,
   );
 }
 
@@ -78,6 +84,20 @@ void main() {
     test('没有 baseUrl 时，即便 isCustom 为 true 也不是 custom（以运行位置为准）', () {
       expect(_model(isCustom: true).source, LlmModelSource.local);
     });
+
+    test('权益卡模型仍是 platform，是否权益卡不改变 source', () {
+      final model = _model(
+        baseUrl: 'https://platform.example.test/v1',
+        isBenefitCard: true,
+        benefitCardId: 'card-1',
+        benefitCardName: 'Pro card',
+      );
+
+      expect(model.source, LlmModelSource.platform);
+      expect(model.isRemote, isTrue);
+      expect(model.isCustom, isFalse);
+      expect(model.isAppModel, isFalse);
+    });
   });
 
   group('LlmModelInfo.toJson', () {
@@ -117,6 +137,68 @@ void main() {
         appName: '',
       ).toJson();
       expect(json.containsKey('appName'), isFalse);
+    });
+  });
+
+  group('LlmModelInfo.toJson 权益卡字段', () {
+    test('权益卡模型平铺携带 isBenefitCard / benefitCardId / benefitCardName，source 不变', () {
+      final json = _model(
+        baseUrl: 'https://platform.example.test/v1',
+        isBenefitCard: true,
+        benefitCardId: 'card-1',
+        benefitCardName: 'Pro card',
+      ).toJson();
+
+      expect(json['source'], 'platform');
+      expect(json['isBenefitCard'], isTrue);
+      expect(json['benefitCardId'], 'card-1');
+      expect(json['benefitCardName'], 'Pro card');
+      // The name and alias are the plain model values.
+      expect(json['name'], 'm-name');
+      expect(json['alias'], 'm-alias');
+    });
+
+    test('非权益卡模型不携带任何权益卡字段', () {
+      for (final model in [
+        _model(),
+        _model(baseUrl: 'https://platform.example.test/v1'),
+        _model(baseUrl: 'https://example.test/v1', isCustom: true),
+        _model(
+          baseUrl: 'https://app.example.test/v1',
+          isAppModel: true,
+          appBundleId: 'com.example.app',
+        ),
+      ]) {
+        final json = model.toJson();
+        expect(json.containsKey('isBenefitCard'), isFalse);
+        expect(json.containsKey('benefitCardId'), isFalse);
+        expect(json.containsKey('benefitCardName'), isFalse);
+      }
+    });
+
+    test('未提供或为空的卡 id / 名称不会下发，标记仍保留', () {
+      final json = _model(
+        baseUrl: 'https://platform.example.test/v1',
+        isBenefitCard: true,
+        benefitCardId: 'card-1',
+        benefitCardName: '',
+      ).toJson();
+
+      expect(json['isBenefitCard'], isTrue);
+      expect(json['benefitCardId'], 'card-1');
+      expect(json.containsKey('benefitCardName'), isFalse);
+    });
+
+    test('没有标记时，残留的卡 id / 名称也不会下发', () {
+      final json = _model(
+        baseUrl: 'https://platform.example.test/v1',
+        benefitCardId: 'card-1',
+        benefitCardName: 'Pro card',
+      ).toJson();
+
+      expect(json.containsKey('isBenefitCard'), isFalse);
+      expect(json.containsKey('benefitCardId'), isFalse);
+      expect(json.containsKey('benefitCardName'), isFalse);
     });
   });
 

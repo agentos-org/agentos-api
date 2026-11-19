@@ -1,5 +1,10 @@
 ## Unreleased
 
+- `GET /modelkit/models` entries of models served through a benefit card now carry the flat fields
+  `isBenefitCard`, `benefitCardId` and `benefitCardName` (omitted for other models), like the app model fields.
+  Their `source` stays `platform` and `name` / `alias` are unchanged, so tell same-named models apart by these
+  fields or call them by `id`. `LlmModelInfo` gained the matching `isBenefitCard`, `benefitCardId` and
+  `benefitCardName` constructor fields.
 - ModelKit chat now relays the Anthropic Messages (`/modelkit/chat/v1/messages`,
   `/messages/count_tokens`) and OpenAI Responses (`/modelkit/chat/v1/responses`)
   APIs in addition to Chat Completions. The protocol is selected by request

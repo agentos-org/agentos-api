@@ -2364,6 +2364,9 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `isAppModel` | `boolean` | 否 | 通过应用模型注册 API 注册的模型会包含此字段且为 `true`。 |
 | `appBundleId` | `string` | 否 | 注册该模型的第三方应用 bundle ID。仅应用注册模型包含此字段。 |
 | `appName` | `string` | 否 | 注册该模型的应用显示名称，供模型选择器按应用分组使用。仅应用注册模型（`source` 为 `app`）包含此字段；应用未提供名称时回退为 `appBundleId`。 |
+| `isBenefitCard` | `boolean` | 否 | 模型通过用户的某张权益卡提供时包含此字段且为 `true`。权益卡模型仍是平台模型，`source` 保持 `platform`。详见 [权益卡模型](#权益卡模型)。 |
+| `benefitCardId` | `string` | 否 | 模型所属权益卡的 ID。仅权益卡模型包含此字段。 |
+| `benefitCardName` | `string` | 否 | 权益卡的显示名称，供模型选择器按卡分组使用。仅权益卡模型包含此字段。 |
 
 #### 模型来源
 
@@ -2384,6 +2387,28 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 `platform` → “平台模型”，`custom` → “自定义模型”，`app` → “应用 · {appName}”
 （每个应用一组）。
 
+#### 权益卡模型
+
+通过用户持有的权益卡提供的模型属于平台模型，因此 `source` 为 `platform`。它们额外携带三个平铺字段，
+形式与应用模型的 `isAppModel` / `appBundleId` / `appName` 一致：
+
+```json
+{
+  "id": "6f78dcce6717",
+  "name": "deepseek-v4-flash",
+  "alias": "deepseek-v4-flash",
+  "source": "platform",
+  "isBenefitCard": true,
+  "benefitCardId": "card-1",
+  "benefitCardName": "Pro card"
+}
+```
+
+`name` 与 `alias` 都是原始模型值，所以同一个模型可能出现多次：订阅套餐或按量付费一次，包含它的每张权益卡
+各一次。请用 `isBenefitCard` / `benefitCardId` 区分，并用 `id` 调用指定的那一条
+（见 [模型 ID 与寻址](#模型-id-与寻址)）。模型选择器的推荐标签：`isBenefitCard` → “权益卡 · {benefitCardName}”
+（每张卡一组）。其他模型不包含这些字段。
+
 #### 模型 ID 与寻址
 
 `GET /modelkit/models` 返回的每个 `id` 都可以原样填入请求体的 `model` 字段，网关会精确路由到
@@ -2392,7 +2417,7 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `source` | `id` 形态 | 说明 |
 | --- | --- | --- |
 | `local` | 12 位 hex | 由本机运行实例派生。 |
-| `platform` | 12 位 hex | 由平台模型的服务端 ID 派生。 |
+| `platform` | 12 位 hex | 由平台模型的服务端 ID 派生。权益卡模型在每张卡下有各自的服务端 ID，所以同一个模型被两张卡提供时会得到两个不同的 `id`。 |
 | `custom` | 创建时生成的 ID | 创建后保持不变。管理 API 创建自定义模型时可省略 `id`，由网关生成；传入的 `id` 不能与任何已有模型冲突。 |
 | `app` | 12 位 hex | 注册时由网关生成：`sha256("<bundleId>:<name>")`（`name` 去掉首尾空白）的前 12 位 hex。注册响应会返回它，应用之后用它来维护该模型。同一应用、同一 `name` 总是得到同一个 ID，不同应用即使 `name` 相同，ID 也不同；自定义模型创建时会与所有已有模型做冲突检查。 |
 

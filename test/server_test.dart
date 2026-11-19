@@ -484,6 +484,26 @@ void main() {
           contextWindowSize: 64000,
           baseUrl: 'https://platform.example.test/v1',
         ),
+        LlmModelInfo(
+          id: 'remote-card',
+          name: 'deepseek-v4-flash',
+          alias: 'deepseek-v4-flash',
+          description: 'remote benefit card model',
+          parameters: 'remote',
+          paramsB: 0,
+          quantization: 'none',
+          sizeGB: 0,
+          minRAMGB: 0,
+          downloadUrl: '',
+          tags: ['chat'],
+          repoId: 'remote',
+          type: 'text',
+          contextWindowSize: 64000,
+          baseUrl: 'https://platform.example.test/v1',
+          isBenefitCard: true,
+          benefitCardId: 'card-1',
+          benefitCardName: 'Pro card',
+        ),
       ],
     );
     final kernelFuture = Future<KernelService?>.value(null);
@@ -550,6 +570,25 @@ void main() {
       expect(platform['maxOutputTokens'], 64000);
       expect(platform.containsKey('isAppModel'), isFalse);
       expect(platform.containsKey('appName'), isFalse);
+      expect(platform.containsKey('isBenefitCard'), isFalse);
+      expect(platform.containsKey('benefitCardId'), isFalse);
+      expect(platform.containsKey('benefitCardName'), isFalse);
+
+      // A benefit card model stays a platform model with the plain name; the flat fields name its card.
+      final card = byId['remote-card']!;
+      expect(card['source'], 'platform');
+      expect(card['name'], 'deepseek-v4-flash');
+      expect(card['alias'], 'deepseek-v4-flash');
+      expect(card['isBenefitCard'], isTrue);
+      expect(card['benefitCardId'], 'card-1');
+      expect(card['benefitCardName'], 'Pro card');
+      expect(card.containsKey('isAppModel'), isFalse);
+
+      // Nothing else carries the card fields.
+      expect(
+        byId.values.where((e) => e.containsKey('isBenefitCard')).length,
+        1,
+      );
     } finally {
       await localServer.close(force: true);
     }

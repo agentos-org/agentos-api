@@ -205,6 +205,20 @@ class LlmModelInfo {
   /// [appBundleId].
   final String? appName;
 
+  /// Whether this model is served through one of the user's benefit cards.
+  ///
+  /// Only a flag on top of the classification: a benefit card model is a platform model, so [source] stays
+  /// [LlmModelSource.platform]. Its name and alias are the plain model values, so use [benefitCardId] /
+  /// [benefitCardName] (or the model [id]) to tell it apart from a same-named model of another card or of the plan.
+  final bool isBenefitCard;
+
+  /// ID of the benefit card this model belongs to. Null for models that are not benefit card models.
+  final String? benefitCardId;
+
+  /// Display name of the benefit card this model belongs to (for grouping/labelling in model pickers).
+  /// Null for models that are not benefit card models, or when the locator cannot provide one.
+  final String? benefitCardName;
+
   /// Task-oriented identifier (`chat` / `embedding` / `asr` / `tts`).
   ///
   /// Optional to preserve binary compatibility with locators that still emit
@@ -268,6 +282,9 @@ class LlmModelInfo {
     this.isAppModel = false,
     this.appBundleId,
     this.appName,
+    this.isBenefitCard = false,
+    this.benefitCardId,
+    this.benefitCardName,
     this.task,
     this.inputModalities = const [],
     this.outputModalities = const [],
@@ -294,6 +311,18 @@ class LlmModelInfo {
     return LlmModelSource.platform;
   }
 
+  /// The benefit card fields as they go on the wire, flat like the app model fields; empty for other models.
+  ///
+  /// `isBenefitCard` is only present (and `true`) for benefit card models, and the card id / name are only present
+  /// when known and non-empty.
+  Map<String, dynamic> get benefitCardJson => {
+    if (isBenefitCard) 'isBenefitCard': true,
+    if (isBenefitCard && (benefitCardId ?? '').isNotEmpty)
+      'benefitCardId': benefitCardId,
+    if (isBenefitCard && (benefitCardName ?? '').isNotEmpty)
+      'benefitCardName': benefitCardName,
+  };
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -317,6 +346,7 @@ class LlmModelInfo {
     if (isAppModel) 'isAppModel': true,
     if (appBundleId != null) 'appBundleId': appBundleId,
     if (appName != null && appName!.isNotEmpty) 'appName': appName,
+    ...benefitCardJson,
     'source': source.wireName,
     if (task != null) 'task': task,
     'provider': provider,
