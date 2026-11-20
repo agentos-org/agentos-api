@@ -100,6 +100,33 @@ enum LlmModelSource {
   }
 }
 
+/// How a platform (system) model is billed, as exposed in the `billingType` field.
+///
+/// - [free]: served by the free plan every account without a subscription is on;
+/// - [plan]: included in the user's paid subscription plan;
+/// - [payAsYouGo]: billed to the account balance by actual usage.
+///
+/// Benefit card models and models that are not platform models have no billing type.
+enum LlmModelBillingType {
+  free('free'),
+  plan('plan'),
+  payAsYouGo('payAsYouGo');
+
+  const LlmModelBillingType(this.wireName);
+
+  /// The wire value sent outward (`free` / `plan` / `payAsYouGo`).
+  final String wireName;
+
+  /// Parse by wire value; returns null when unknown or empty.
+  static LlmModelBillingType? tryParse(String? value) {
+    if (value == null) return null;
+    for (final type in LlmModelBillingType.values) {
+      if (type.wireName == value) return type;
+    }
+    return null;
+  }
+}
+
 /// Whether a model with the given [task] (or, when absent, legacy [type]) is a
 /// chat model, i.e. the only kind that generates text and therefore reports
 /// `maxOutputTokens`.
@@ -219,6 +246,12 @@ class LlmModelInfo {
   /// Null for models that are not benefit card models, or when the locator cannot provide one.
   final String? benefitCardName;
 
+  /// How this system model is billed (free / in plan / pay as you go). Null when unknown.
+  ///
+  /// Only meaningful for platform models that are not benefit card models; it is never exposed for any other
+  /// model (see [billingJson]).
+  final LlmModelBillingType? billingType;
+
   /// Task-oriented identifier (`chat` / `embedding` / `asr` / `tts`).
   ///
   /// Optional to preserve binary compatibility with locators that still emit
@@ -285,6 +318,7 @@ class LlmModelInfo {
     this.isBenefitCard = false,
     this.benefitCardId,
     this.benefitCardName,
+    this.billingType,
     this.task,
     this.inputModalities = const [],
     this.outputModalities = const [],
@@ -323,6 +357,15 @@ class LlmModelInfo {
       'benefitCardName': benefitCardName,
   };
 
+  /// The billing type as it goes on the wire; empty unless this is a system model that is not a benefit card model.
+  ///
+  /// Benefit card models are billed through their card, so they never carry `billingType`, and neither do local,
+  /// custom or app models.
+  Map<String, dynamic> get billingJson => {
+    if (source == LlmModelSource.platform && !isBenefitCard && billingType != null)
+      'billingType': billingType!.wireName,
+  };
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
@@ -347,6 +390,7 @@ class LlmModelInfo {
     if (appBundleId != null) 'appBundleId': appBundleId,
     if (appName != null && appName!.isNotEmpty) 'appName': appName,
     ...benefitCardJson,
+    ...billingJson,
     'source': source.wireName,
     if (task != null) 'task': task,
     'provider': provider,

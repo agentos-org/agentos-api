@@ -150,6 +150,8 @@ class ModelKitController {
             'appName': model.appName,
           // Benefit card models stay `platform`; the flat fields tell which card they belong to.
           ...model.benefitCardJson,
+          // Only system models that are not benefit card models carry `billingType`.
+          ...model.billingJson,
         });
       }
 

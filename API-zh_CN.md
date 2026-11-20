@@ -2367,6 +2367,7 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `isBenefitCard` | `boolean` | 否 | 模型通过用户的某张权益卡提供时包含此字段且为 `true`。权益卡模型仍是平台模型，`source` 保持 `platform`。详见 [权益卡模型](#权益卡模型)。 |
 | `benefitCardId` | `string` | 否 | 模型所属权益卡的 ID。仅权益卡模型包含此字段。 |
 | `benefitCardName` | `string` | 否 | 权益卡的显示名称，供模型选择器按卡分组使用。仅权益卡模型包含此字段。 |
+| `billingType` | `string` | 否 | 系统模型的计费类型：`free`、`plan` 或 `payAsYouGo`。仅非权益卡的平台模型包含此字段，且仅在网关能确定时返回。详见 [计费类型](#计费类型)。 |
 
 #### 模型来源
 
@@ -2408,6 +2409,28 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 各一次。请用 `isBenefitCard` / `benefitCardId` 区分，并用 `id` 调用指定的那一条
 （见 [模型 ID 与寻址](#模型-id-与寻址)）。模型选择器的推荐标签：`isBenefitCard` → “权益卡 · {benefitCardName}”
 （每张卡一组）。其他模型不包含这些字段。
+
+#### 计费类型
+
+系统模型（`source` 为 `platform`）中**不属于**权益卡的模型带有 `billingType`，说明调用该模型如何计费：
+
+| `billingType` | 含义 |
+| --- | --- |
+| `free` | 由免费套餐提供，未订阅的账号都在免费套餐上。 |
+| `plan` | 包含在用户的付费订阅套餐内。 |
+| `payAsYouGo` | 按实际用量从账户余额扣费。 |
+
+```json
+{
+  "id": "subscription:6f78dcce6717",
+  "name": "deepseek-v4-flash",
+  "source": "platform",
+  "billingType": "payAsYouGo"
+}
+```
+
+权益卡模型不包含该字段（它们通过所属权益卡计费），本地、自定义和应用模型同样没有。网关无法确定时
+（例如服务端没有计费功能）也会省略。模型选择器的推荐标识：每种类型一个小标记（“免费”“套餐”“按量付费”）。
 
 #### 模型 ID 与寻址
 

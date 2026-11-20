@@ -1,5 +1,8 @@
 ## Unreleased
 
+- `GET /modelkit/models` entries of system models (`source` = `platform`) that are not benefit card models now carry
+  `billingType` (`free`, `plan` or `payAsYouGo`), omitted when unknown and for every other model (benefit card, local,
+  custom and app models). `LlmModelInfo` gained the `billingType` field (`LlmModelBillingType`) and `billingJson`.
 - `GET /modelkit/models` entries of models served through a benefit card now carry the flat fields
   `isBenefitCard`, `benefitCardId` and `benefitCardName` (omitted for other models), like the app model fields.
   Their `source` stays `platform` and `name` / `alias` are unchanged, so tell same-named models apart by these

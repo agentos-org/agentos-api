@@ -483,6 +483,24 @@ void main() {
           type: 'text',
           contextWindowSize: 64000,
           baseUrl: 'https://platform.example.test/v1',
+          billingType: LlmModelBillingType.free,
+        ),
+        LlmModelInfo(
+          id: 'remote-payg',
+          name: 'qwen3-max',
+          alias: 'qwen3-max',
+          description: 'remote pay as you go model',
+          parameters: 'remote',
+          paramsB: 0,
+          quantization: 'none',
+          sizeGB: 0,
+          minRAMGB: 0,
+          downloadUrl: '',
+          tags: ['chat'],
+          repoId: 'remote',
+          type: 'text',
+          baseUrl: 'https://platform.example.test/v1',
+          billingType: LlmModelBillingType.payAsYouGo,
         ),
         LlmModelInfo(
           id: 'remote-card',
@@ -503,6 +521,8 @@ void main() {
           isBenefitCard: true,
           benefitCardId: 'card-1',
           benefitCardName: 'Pro card',
+          // A stale billing type must never leak onto a benefit card model.
+          billingType: LlmModelBillingType.payAsYouGo,
         ),
       ],
     );
@@ -573,6 +593,8 @@ void main() {
       expect(platform.containsKey('isBenefitCard'), isFalse);
       expect(platform.containsKey('benefitCardId'), isFalse);
       expect(platform.containsKey('benefitCardName'), isFalse);
+      expect(platform['billingType'], 'free');
+      expect(byId['remote-payg']!['billingType'], 'payAsYouGo');
 
       // A benefit card model stays a platform model with the plain name; the flat fields name its card.
       final card = byId['remote-card']!;
@@ -583,6 +605,14 @@ void main() {
       expect(card['benefitCardId'], 'card-1');
       expect(card['benefitCardName'], 'Pro card');
       expect(card.containsKey('isAppModel'), isFalse);
+      // Benefit card models have no billing type.
+      expect(card.containsKey('billingType'), isFalse);
+
+      // Only system models that are not benefit card models carry the billing type.
+      expect(
+        byId.values.where((e) => e.containsKey('billingType')).map((e) => e['id']).toSet(),
+        {'remote-platform', 'remote-payg'},
+      );
 
       // Nothing else carries the card fields.
       expect(

@@ -2425,6 +2425,7 @@ kernel default LLM configuration.
 | `isBenefitCard` | `boolean` | No | Present and `true` when the model is served through one of the user's benefit cards. A benefit card model is still a platform model: `source` stays `platform`. See [Benefit Card Models](#benefit-card-models). |
 | `benefitCardId` | `string` | No | ID of the benefit card the model belongs to. Only present for benefit card models. |
 | `benefitCardName` | `string` | No | Display name of the benefit card, for grouping in model pickers. Only present for benefit card models. |
+| `billingType` | `string` | No | How a system model is billed: `free`, `plan` or `payAsYouGo`. Only present for platform models that are not benefit card models, and only when the gateway knows it. See [Billing Type](#billing-type). |
 
 #### Model Source
 
@@ -2472,6 +2473,30 @@ includes it. Tell the entries apart with `isBenefitCard` / `benefitCardId`, and
 call a specific one with its `id` (see [Model IDs and Addressing](#model-ids-and-addressing)).
 Suggested label for model pickers: `isBenefitCard` → "Benefit card · {benefitCardName}"
 (one group per card). The fields are omitted for every other model.
+
+#### Billing Type
+
+System models (`source` = `platform`) that are **not** benefit card models carry a
+`billingType` that says how a call to them is paid:
+
+| `billingType` | Meaning |
+| --- | --- |
+| `free` | Served by the free plan, which every account without a subscription is on. |
+| `plan` | Included in the user's paid subscription plan. |
+| `payAsYouGo` | Billed to the account balance by actual usage. |
+
+```json
+{
+  "id": "subscription:6f78dcce6717",
+  "name": "deepseek-v4-flash",
+  "source": "platform",
+  "billingType": "payAsYouGo"
+}
+```
+
+Benefit card models never carry it (they are billed through their card), and neither do local, custom
+and app models. The field is also omitted when the gateway cannot tell, for example on a server without billing.
+Suggested badges for model pickers: a small mark per type ("Free", "Plan", "Pay as you go").
 
 #### Model IDs and Addressing
 

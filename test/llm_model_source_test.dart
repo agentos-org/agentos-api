@@ -10,6 +10,7 @@ LlmModelInfo _model({
   bool isBenefitCard = false,
   String? benefitCardId,
   String? benefitCardName,
+  LlmModelBillingType? billingType,
 }) {
   return LlmModelInfo(
     id: 'm',
@@ -33,6 +34,7 @@ LlmModelInfo _model({
     isBenefitCard: isBenefitCard,
     benefitCardId: benefitCardId,
     benefitCardName: benefitCardName,
+    billingType: billingType,
   );
 }
 
@@ -199,6 +201,69 @@ void main() {
       expect(json.containsKey('isBenefitCard'), isFalse);
       expect(json.containsKey('benefitCardId'), isFalse);
       expect(json.containsKey('benefitCardName'), isFalse);
+    });
+  });
+
+  group('LlmModelInfo.toJson billingType', () {
+    const platformUrl = 'https://platform.example.test/v1';
+
+    test('系统模型携带 billingType 的 wire 值', () {
+      for (final type in LlmModelBillingType.values) {
+        final json = _model(baseUrl: platformUrl, billingType: type).toJson();
+        expect(json['billingType'], type.wireName);
+        expect(json['source'], 'platform');
+      }
+    });
+
+    test('billingType 未知时不下发', () {
+      expect(_model(baseUrl: platformUrl).toJson().containsKey('billingType'), isFalse);
+    });
+
+    test('权益卡模型不携带 billingType', () {
+      final json = _model(
+        baseUrl: platformUrl,
+        isBenefitCard: true,
+        benefitCardId: 'card-1',
+        billingType: LlmModelBillingType.payAsYouGo,
+      ).toJson();
+      expect(json.containsKey('billingType'), isFalse);
+      expect(json['isBenefitCard'], isTrue);
+    });
+
+    test('本地、自定义、应用模型不携带 billingType', () {
+      for (final model in [
+        _model(billingType: LlmModelBillingType.free),
+        _model(
+          baseUrl: 'https://example.test/v1',
+          isCustom: true,
+          billingType: LlmModelBillingType.free,
+        ),
+        _model(
+          baseUrl: 'https://app.example.test/v1',
+          isAppModel: true,
+          appBundleId: 'com.example.app',
+          billingType: LlmModelBillingType.plan,
+        ),
+      ]) {
+        expect(model.toJson().containsKey('billingType'), isFalse);
+        expect(model.billingJson, isEmpty);
+      }
+    });
+  });
+
+  group('LlmModelBillingType', () {
+    test('wireName 固定且互不相同', () {
+      final wireNames = LlmModelBillingType.values.map((t) => t.wireName).toList();
+      expect(wireNames, ['free', 'plan', 'payAsYouGo']);
+    });
+
+    test('tryParse 往返一致，未知值返回 null', () {
+      for (final type in LlmModelBillingType.values) {
+        expect(LlmModelBillingType.tryParse(type.wireName), type);
+      }
+      expect(LlmModelBillingType.tryParse(null), isNull);
+      expect(LlmModelBillingType.tryParse(''), isNull);
+      expect(LlmModelBillingType.tryParse('subscription'), isNull);
     });
   });
 
