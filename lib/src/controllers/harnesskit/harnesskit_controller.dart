@@ -70,6 +70,13 @@ class HarnessKitController {
         request.method.toUpperCase() == 'GET' && isEngineControlPath;
     final workspacePath = RegExp(r'^/v1/workspaces(?:/|$)').hasMatch(path);
     final method = request.method.toUpperCase();
+    // A callback registration points at a local app process. Never let a
+    // remotely connected client use it to address the host's loopback network.
+    if (method == 'PUT' &&
+        RegExp(r'^/v1/threads/[^/]+/private-tools$').hasMatch(path) &&
+        (isHarnessApp || !isDirectLoopbackRequest(request))) {
+      return _hostAccessDenied(appBundleId);
+    }
     final scopedWorkspaceRequest =
         ((method == 'GET' || method == 'POST') && path == '/v1/workspaces') ||
         (method == 'PATCH' &&

@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:agentos_api/agentos_api.dart';
 import 'package:agentos_kernel/agentos_kernel.dart' show KernelService;
 import 'package:liteagent_sdk_dart/liteagent_sdk_dart.dart';
 import 'package:shelf/shelf.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
+import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
 
 void main() {
@@ -57,6 +60,45 @@ void main() {
       jsonDecode(await response.readAsString()) as Map<String, dynamic>,
     );
   }
+
+  test('remote requests cannot register private app callbacks', () async {
+    final token = await register('com.test.appA');
+    final (response, _) = await call(
+      token,
+      'PUT',
+      '/v1/threads/chat/private-tools',
+      {'endpoint': 'http://127.0.0.1:8123/'},
+    );
+    expect(response.statusCode, 403);
+  });
+
+  test('local app registration is forwarded with a scoped thread id', () async {
+    final token = await register('com.test.appA');
+    final server = await shelf_io.serve(
+      gateway,
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    try {
+      final response = await http.put(
+        Uri.parse(
+          'http://127.0.0.1:${server.port}/harnesskit/v1/threads/chat/private-tools',
+        ),
+        headers: {
+          'authorization': 'Bearer $token',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({'endpoint': 'http://127.0.0.1:8123/'}),
+      );
+      expect(response.statusCode, 200);
+      expect(upstream.actor, 'com.test.appA');
+      expect(upstream.lastPath, startsWith('/v1/threads/'));
+      expect(upstream.lastPath, endsWith('/private-tools'));
+      expect(upstream.lastPath, isNot('/v1/threads/chat/private-tools'));
+    } finally {
+      await server.close(force: true);
+    }
+  });
 
   test('fork scopes both source and target for each app, but not the built-in host', () async {
     final a = await register('com.test.appA');
