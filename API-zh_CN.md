@@ -1624,22 +1624,13 @@ Authorization: Bearer <akt-...>
 
 ## DiscoveryKit
 
-DiscoveryKit 提供附近 AgentOS 设备发现功能。App 可将自身注册为可被发现的节点、
-查询附近设备列表，以及通过 SSE 订阅实时的设备变化事件。
+DiscoveryKit 提供附近 AgentOS 设备的设备级发现功能。App 可以查询局域网内的设备列表、
+通过 SSE 订阅实时的设备变化事件，以及查询当前设备的信息。App 不会被广播给其他设备，
+也无法看到其他设备上的 App。
 
-所有端点都需要 AppKit 签发的 Bearer token。
+所有端点都需要 AppKit 签发的 Bearer token。token 缺失或未注册时返回 `401`。
 
 ### Schema（数据结构）
-
-#### PeerApp
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `bundleId` | `string` | 否 | App bundle ID。 |
-| `userId` | `string` | 否 | 来自 AuthKit 的稳定按 App 隔离的用户 ID。 |
-| `username` | `string` | 否 | 用户显示名称。 |
-| `appName` | `string` | 否 | App 显示名称。 |
-| `avatarUrl` | `string` | 否 | 用户头像 URL。 |
 
 #### PeerDevice
 
@@ -1653,47 +1644,12 @@ DiscoveryKit 提供附近 AgentOS 设备发现功能。App 可将自身注册为
 | `host` | `string` | 是 | 设备 IP 地址。 |
 | `port` | `integer` | 是 | 设备服务端口。 |
 | `online` | `boolean` | 是 | 设备是否当前可达。 |
-| `apps` | `PeerApp[]` | 是 | 设备上已注册的 App 列表。 |
 
 ### 端点
 
-#### POST /discoverykit/register
-
-将当前 App 注册为可发现节点。网关会根据 token 的 `bundleId` 从 AuthKit grant
-中解析用户身份和 App 名称。
-
-请求体：
-
-```json
-{"receivePolicy":"autoAccept"}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `receivePolicy` | `string` | 否 | `autoAccept` 或 `requireConfirm`，默认 `autoAccept`。 |
-
-响应：`200 OK`
-
-```json
-{"status":"registered","bundleId":"com.demo.app"}
-```
-
-发现服务不可用时返回 `503`。
-
-#### POST /discoverykit/unregister
-
-将当前 App 从发现广播中注销。
-
-响应：`200 OK`
-
-```json
-{"status":"unregistered","bundleId":"com.demo.app"}
-```
-
 #### GET /discoverykit/peers
 
-列出已发现的附近设备。使用 AppKit token 时，只返回运行相同 `bundleId` 的设备
-（App 级扫描）。
+列出附近的设备，不包含当前设备自身。附近传输未开启时返回空列表。
 
 响应：`200 OK`（`PeerDevice[]`）
 
@@ -1705,15 +1661,8 @@ DiscoveryKit 提供附近 AgentOS 设备发现功能。App 可将自身注册为
     "deviceName": "MacBook Pro",
     "deviceType": "desktop",
     "host": "192.168.1.100",
-    "port": 8888,
-    "online": true,
-    "apps": [
-      {
-        "bundleId": "com.demo.app",
-        "userId": "a1b2c3...",
-        "username": "AgentOS User"
-      }
-    ]
+    "port": 53417,
+    "online": true
   }
 ]
 ```
@@ -1741,7 +1690,7 @@ data: {"type":"updated","device":{...}}
 
 #### GET /discoverykit/self
 
-获取当前设备自身的信息，结构与 `PeerDevice` 相同，额外包含状态字段。
+获取当前设备自身的信息，结构与 `PeerDevice` 相同，额外包含附近传输开关状态。
 
 响应：`200 OK`
 
@@ -1751,21 +1700,21 @@ data: {"type":"updated","device":{...}}
   "name": "AgentOS User",
   "deviceName": "MacBook Pro",
   "deviceType": "desktop",
-  "host": "192.168.1.50",
-  "port": 8888,
+  "host": "127.0.0.1",
+  "port": 53417,
   "online": true,
-  "apps": [],
-  "nearbyTransferEnabled": true,
-  "registered": true
+  "nearbyTransferEnabled": true
 }
 ```
 
 ## TransferKit
 
-TransferKit 提供 AgentOS 设备之间的跨设备文件传输功能。它负责发送文件、跟踪传输
-进度、管理接收策略以及持久化传输历史记录。
+TransferKit 让 App 向附近的 AgentOS 设备发送文件。接收设备在其内置的附近传输界面中处理
+收到的文件（接受、拒绝、保存位置与历史记录）。App 可以发送文件，并查看或取消自己发起的传输；
+App 不能接收文件、设置接收策略或读取传输历史。
 
-所有端点都需要 AppKit 签发的 Bearer token。
+所有端点都需要 AppKit 签发的 Bearer token。token 缺失或未注册时返回 `401`。App 只能访问
+自己发起的传输，其他传输按未找到处理。
 
 ### Schema（数据结构）
 
@@ -1787,67 +1736,20 @@ TransferKit 提供 AgentOS 设备之间的跨设备文件传输功能。它负�
 | `progress` | `number` | 是 | 总体进度 0.0–1.0。 |
 | `targetDeviceId` | `string` | 是 | 目标设备指纹。 |
 | `bundleId` | `string` | 是 | 发送方 App bundle ID。 |
-| `userId` | `string` | 否 | 发送方用户 ID。 |
-| `targetBundleId` | `string` | 否 | 目标 App bundle ID。 |
 | `files` | `TransferFileInfo[]` | 是 | 正在传输的文件列表。 |
 | `errorMessage` | `string` | 否 | `state` 为 `failed` 时的错误详情。 |
-
-#### IncomingTransferEvent
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `transferId` | `string` | 是 | 传输会话 ID。 |
-| `fromDeviceId` | `string` | 是 | 发送方设备指纹。 |
-| `fromName` | `string` | 是 | 发送方显示名称。 |
-| `sourceBundleId` | `string` | 是 | 发送方 App bundle ID。 |
-| `targetBundleId` | `string` | 否 | 目标 App bundle ID。 |
-| `autoAccepted` | `boolean` | 是 | 是否被自动接受。 |
-| `files` | `ReceivedFileInfo[]` | 是 | 接收到的文件详情。 |
-
-#### ReceivedFileInfo
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `fileName` | `string` | 是 | 文件名。 |
-| `size` | `integer` | 是 | 文件大小（字节）。 |
-| `savedPath` | `string` | 是 | 文件保存的绝对路径。 |
-| `mimeType` | `string` | 否 | MIME 类型。 |
-
-#### TransferHistoryRecord
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `id` | `string` | 是 | 记录 ID。 |
-| `direction` | `string` | 是 | `send` 或 `receive`。 |
-| `peerDeviceId` | `string` | 是 | 对方设备指纹。 |
-| `peerName` | `string` | 是 | 对方显示名称。 |
-| `peerAvatarUrl` | `string` | 否 | 对方头像 URL。 |
-| `files` | `TransferHistoryFile[]` | 是 | 传输的文件列表。 |
-| `totalSize` | `integer` | 是 | 总大小（字节）。 |
-| `state` | `string` | 是 | 最终传输状态。 |
-| `timestamp` | `string` | 是 | ISO 时间。 |
-| `savedDir` | `string` | 否 | 接收文件保存的目录。 |
-
-#### TransferHistoryFile
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `fileName` | `string` | 是 | 文件名。 |
-| `size` | `integer` | 是 | 文件大小（字节）。 |
-| `filePath` | `string` | 否 | 文件路径。 |
 
 ### 端点
 
 #### POST /transferkit/send
 
-向目标设备发送文件。文件路径会按 App 的沙箱数据目录进行校验。
+向通过 DiscoveryKit 发现的目标设备发送文件。
 
 请求体：
 
 ```json
 {
   "targetDeviceId": "abc123",
-  "targetBundleId": "com.demo.app",
   "files": [
     {
       "fileName": "report.pdf",
@@ -1862,7 +1764,6 @@ TransferKit 提供 AgentOS 设备之间的跨设备文件传输功能。它负�
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `targetDeviceId` | `string` | 是 | 目标设备指纹。 |
-| `targetBundleId` | `string` | 否 | 目标 App bundle ID，用于 App 级传输。 |
 | `files` | `TransferFileInfo[]` | 是 | 要发送的文件列表（非空）。 |
 
 响应：`200 OK`（`TransferSession`）
@@ -1884,17 +1785,17 @@ TransferKit 提供 AgentOS 设备之间的跨设备文件传输功能。它负�
 
 #### GET /transferkit/transfers
 
-列出当前 App 的活跃传输。
+列出当前 App 发起的传输。
 
 响应：`200 OK`（`TransferSession[]`）
 
 #### GET /transferkit/transfers/\<transferId\>/status
 
-获取指定传输的状态。
+获取当前 App 发起的指定传输的状态。
 
 响应：`200 OK`（`TransferSession`）
 
-传输未找到时返回 `404`。
+传输未找到或属于其他 App 时返回 `404`。
 
 #### GET /transferkit/transfers/\<transferId\>/stream
 
@@ -1911,9 +1812,11 @@ data: {"transferId":"tf-1","state":"completed","progress":1.0,...}
 传输达到 `completed` 或 `failed` 状态时流自动关闭。每 15 秒发送一条
 keep-alive 注释。
 
+传输未找到或属于其他 App 时返回 `404`。
+
 #### POST /transferkit/transfers/\<transferId\>/cancel
 
-取消进行中的传输。
+取消当前 App 发起的进行中的传输。
 
 响应：`200 OK`
 
@@ -1921,117 +1824,7 @@ keep-alive 注释。
 {"status":"cancelled"}
 ```
 
-传输已完成或已取消时返回 `400`。
-
-#### POST /transferkit/transfers/\<transferId\>/respond
-
-接受或拒绝收到的传输请求（配合 `requireConfirm` 策略使用）。
-
-请求体：
-
-```json
-{"accept": true}
-```
-
-响应：`200 OK`
-
-```json
-{"status":"accepted"}
-```
-
-传输未找到或已响应时返回 `404`。
-
-#### GET /transferkit/receive/stream
-
-通过 SSE 订阅文件接收事件。事件按当前 App 的 `bundleId` 过滤。
-
-响应：`200 OK`，`text/event-stream`
-
-```text
-event: file.received
-data: {"transferId":"tf-2","fromDeviceId":"def456","fromName":"Other Device","sourceBundleId":"com.demo.app","autoAccepted":true,"files":[{"fileName":"photo.jpg","size":2097152,"savedPath":"/received/photo.jpg"}]}
-```
-
-每 15 秒发送一条 keep-alive 注释。
-
-#### PUT /transferkit/receive/policy
-
-设置当前 App 的文件接收策略。
-
-请求体：
-
-```json
-{"policy":"requireConfirm"}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `policy` | `string` | 是 | `autoAccept` 或 `requireConfirm`。 |
-
-响应：`200 OK`
-
-```json
-{"policy":"requireConfirm","bundleId":"com.demo.app"}
-```
-
-#### GET /transferkit/receive/policy
-
-获取当前文件接收策略。
-
-响应：`200 OK`
-
-```json
-{"policy":"autoAccept","bundleId":"com.demo.app"}
-```
-
-#### GET /transferkit/history
-
-获取传输历史记录。
-
-Query：
-
-| 字段 | 类型 | 必填 |
-| --- | --- | --- |
-| `deviceId` | `string` | 否 |
-| `userId` | `string` | 否 |
-
-响应：`200 OK`（`TransferHistoryRecord[]`）
-
-#### DELETE /transferkit/history/\<recordId\>
-
-删除单条历史记录。
-
-Query：
-
-| 字段 | 类型 | 必填 |
-| --- | --- | --- |
-| `deviceId` | `string` | 否 |
-| `userId` | `string` | 否 |
-
-响应：`200 OK`
-
-```json
-{"status":"deleted"}
-```
-
-记录未找到时返回 `404`。
-
-#### DELETE /transferkit/history
-
-清空指定范围的所有历史记录。
-
-Query：
-
-| 字段 | 类型 | 必填 |
-| --- | --- | --- |
-| `deviceId` | `string` | 否 |
-| `userId` | `string` | 否 |
-
-响应：`200 OK`
-
-```json
-{"status":"cleared"}
-```
+传输已完成或已取消时返回 `400`。传输未找到或属于其他 App 时返回 `404`。
 
 ## Root
 

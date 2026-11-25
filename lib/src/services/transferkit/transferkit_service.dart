@@ -1,39 +1,27 @@
 import 'dart:async';
-import 'dart:convert';
 
-import 'package:hive/hive.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import '../../locator.dart';
-import '../../repository/hive/hive_provider.dart';
-import '../../services/appkit/appkit_service.dart';
 
 final Logger _logger = Logger('TransferKitService');
 
-/// TransferKit service for file transfer between AgentOS devices.
+/// TransferKit service for sending files to nearby AgentOS devices.
+///
+/// Sending is device-level: an app picks a device discovered through
+/// DiscoveryKit and the receiving device handles the incoming files in its
+/// built-in nearby transfer UI. Apps cannot receive files, set a receive
+/// policy or read the transfer history.
 class TransferKitService {
-  TransferKitService({
-    required AgentOSServiceLocator serviceLocator,
-    required AppKitService appKitService,
-    HiveProvider? hiveProvider,
-  }) : _serviceLocator = serviceLocator,
-       _appKitService = appKitService,
-       _hiveProvider = hiveProvider ?? HiveProvider() {
-    _ensureIncomingListener();
-  }
+  TransferKitService({required AgentOSServiceLocator serviceLocator})
+    : _serviceLocator = serviceLocator;
 
   final AgentOSServiceLocator _serviceLocator;
-  final AppKitService _appKitService;
-  final HiveProvider _hiveProvider;
 
   final Map<String, TransferSession> _transfers = {};
   final _transferProgressController = StreamController<TransferSession>.broadcast();
   StreamSubscription<TransferSession>? _progressSub;
-  StreamSubscription<IncomingTransferEvent>? _incomingSub;
-
-  Box<String>? _policyBox;
-  Box<String>? _historyBox;
 
   NearbyServiceLocator? get _nearby =>
       _serviceLocator is NearbyServiceLocator
@@ -54,34 +42,6 @@ class TransferKitService {
     });
   }
 
-  void _ensureIncomingListener() {
-    if (_incomingSub != null) return;
-    final nearby = _nearby;
-    if (nearby == null) return;
-    _incomingSub = nearby.incomingTransferStream.listen((event) {
-      if (event.targetBundleId != null && event.targetBundleId!.isNotEmpty) {
-        notifyIncomingFile(event);
-      }
-    });
-    _syncPolicyToRuntime();
-  }
-
-  Future<void> _syncPolicyToRuntime() async {
-    final nearby = _nearby;
-    if (nearby == null) return;
-    final box = await _ensurePolicyBox();
-    for (final key in box.keys) {
-      final value = box.get(key as String);
-      if (value == null) continue;
-      final policy = FileReceivePolicy.values.firstWhere(
-        (p) => p.name == value,
-        orElse: () => FileReceivePolicy.autoAccept,
-      );
-      final bundleId = key == '_default' ? null : key;
-      nearby.setReceivePolicy(policy, bundleId: bundleId);
-    }
-  }
-
   /// Send files to a target device.
   ///
   /// Returns a [TransferSession] immediately with state=preparing.
@@ -95,8 +55,6 @@ class TransferKitService {
     required String bundleId,
     required List<TransferFileInfo> files,
     String? dataDir,
-    String? userId,
-    String? targetBundleId,
   }) async {
     final nearby = _nearby;
     if (nearby == null || !nearby.nearbyTransferEnabled) {
@@ -130,8 +88,6 @@ class TransferKitService {
       targetDeviceId: targetDeviceId,
       bundleId: bundleId,
       files: files,
-      userId: userId,
-      targetBundleId: targetBundleId,
     ).then((session) {
       _transfers[session.transferId] = session;
       // If it completed/failed immediately (e.g. peer not found), emit one event
@@ -194,97 +150,6 @@ class TransferKitService {
     return _transferProgressController.stream;
   }
 
-  /// Get incoming transfer stream for a specific bundleId.
-  Stream<IncomingTransferEvent>? getIncomingStream() {
-    return _nearby?.incomingTransferStream;
-  }
-
-  // --- Receive Policy ---
-
-  Future<FileReceivePolicy> getPolicy({String? bundleId}) async {
-    final box = await _ensurePolicyBox();
-    final key = bundleId ?? '_default';
-    final value = box.get(key);
-    if (value == null) return FileReceivePolicy.autoAccept;
-    return FileReceivePolicy.values.firstWhere(
-      (p) => p.name == value,
-      orElse: () => FileReceivePolicy.autoAccept,
-    );
-  }
-
-  Future<void> setPolicy(FileReceivePolicy policy, {String? bundleId}) async {
-    final box = await _ensurePolicyBox();
-    final key = bundleId ?? '_default';
-    await box.put(key, policy.name);
-    _nearby?.setReceivePolicy(policy, bundleId: bundleId);
-    _logger.info('TransferKit: policy set to ${policy.name} for ${bundleId ?? "default"}');
-  }
-
-  /// Respond to a pending incoming transfer (accept or decline).
-  bool respondToTransfer(String transferId, bool accept) {
-    final nearby = _nearby;
-    if (nearby == null) return false;
-    return nearby.respondToTransfer(transferId, accept);
-  }
-
-  /// Push incoming file event to the target app via AppKit SSE.
-  /// If targetBundleId is set, notify that app; otherwise notify sourceBundleId.
-  void notifyIncomingFile(IncomingTransferEvent event) {
-    final targetId = event.targetBundleId ?? event.sourceBundleId;
-    if (targetId.isEmpty) return;
-    final appEvent = _appKitService.createAppEvent(
-      type: 'transferkit.file.received',
-      source: 'transferkit',
-      subject: event.sourceBundleId,
-      data: event.toJson(),
-    );
-    _appKitService.publishAppEvent(targetId, appEvent);
-  }
-
-  // --- Transfer History ---
-
-  /// History is scoped by `deviceId:userId`.
-  /// Settings panel uses empty userId; third-party apps use their userId.
-  String _historyScope(String deviceId, String? userId) =>
-      '$deviceId:${userId ?? ''}';
-
-  /// Get all history for a scope, newest first.
-  Future<List<TransferHistoryRecord>> getHistory({
-    required String deviceId,
-    String? userId,
-  }) async {
-    final box = await _ensureHistoryBox();
-    final scope = _historyScope(deviceId, userId);
-    return _loadHistoryList(box, scope);
-  }
-
-  /// Delete a single history record by id.
-  Future<bool> deleteHistory(
-    String recordId, {
-    required String deviceId,
-    String? userId,
-  }) async {
-    final box = await _ensureHistoryBox();
-    final scope = _historyScope(deviceId, userId);
-    final list = _loadHistoryList(box, scope);
-    final before = list.length;
-    list.removeWhere((r) => r.id == recordId);
-    if (list.length == before) return false;
-    await box.put(scope, jsonEncode(list.map((r) => r.toJson()).toList()));
-    return true;
-  }
-
-  /// Clear all history for a scope.
-  Future<void> clearHistory({
-    required String deviceId,
-    String? userId,
-  }) async {
-    final box = await _ensureHistoryBox();
-    final scope = _historyScope(deviceId, userId);
-    await box.delete(scope);
-    _logger.info('TransferKit: history cleared scope=$scope');
-  }
-
   void dispose() {
     _progressSub?.cancel();
     _transferProgressController.close();
@@ -296,36 +161,5 @@ class TransferKitService {
     final canonicalFile = p.canonicalize(filePath);
     final canonicalDir = p.canonicalize(sandboxDir);
     return canonicalFile.startsWith(canonicalDir);
-  }
-
-  Future<Box<String>> _ensurePolicyBox() async {
-    final current = _policyBox;
-    if (current != null && current.isOpen) return current;
-    await _hiveProvider.init();
-    _policyBox = await Hive.openBox<String>('transferkit_policies');
-    return _policyBox!;
-  }
-
-  Future<Box<String>> _ensureHistoryBox() async {
-    final current = _historyBox;
-    if (current != null && current.isOpen) return current;
-    await _hiveProvider.init();
-    _historyBox = await Hive.openBox<String>('transferkit_history');
-    return _historyBox!;
-  }
-
-  List<TransferHistoryRecord> _loadHistoryList(Box<String> box, String scope) {
-    final raw = box.get(scope);
-    if (raw == null) return [];
-    try {
-      final list = jsonDecode(raw) as List;
-      return list
-          .map((e) =>
-              TransferHistoryRecord.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } catch (e) {
-      _logger.warning('TransferKit: failed to parse history for $scope: $e');
-      return [];
-    }
   }
 }

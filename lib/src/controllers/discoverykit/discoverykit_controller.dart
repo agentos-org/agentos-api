@@ -10,6 +10,9 @@ import '../../services/appkit/appkit_service.dart';
 import '../../services/discoverykit/discoverykit_service.dart';
 
 /// DiscoveryKit controller for nearby AgentOS device discovery.
+///
+/// All routes are device-level and read-only: apps can list nearby devices,
+/// subscribe to device changes and query this device's own info.
 class DiscoveryKitController {
   DiscoveryKitController({
     required DiscoveryKitService service,
@@ -25,79 +28,21 @@ class DiscoveryKitController {
     router.get('/peers', requireBearer()(_getPeers));
     router.get('/peers/stream', requireBearer()(_streamPeers));
     router.get('/self', requireBearer()(_getSelf));
-    router.post('/register', requireBearer()(_register));
-    router.post('/unregister', requireBearer()(_unregister));
     return router;
   }
 
-  Future<Response> _register(Request request) async {
+  /// Whether the request carries a valid registered app token.
+  bool _hasValidToken(Request request) {
     final token = bearerTokenFrom(request);
-    if (token == null) return unauthorizedResponse();
-
-    final bundleId = _appKitService.bundleIdForToken(token);
-    if (bundleId == null) return unauthorizedResponse('Invalid app token');
-
-    final body = await request.readAsString();
-    Map<String, dynamic> payload = {};
-    if (body.isNotEmpty) {
-      try {
-        payload = jsonDecode(body) as Map<String, dynamic>;
-      } catch (_) {
-        return Response(400, body: 'Invalid JSON');
-      }
-    }
-
-    final policyStr = payload['receivePolicy'] as String?;
-    final receivePolicy = policyStr != null
-        ? FileReceivePolicy.values.where((p) => p.name == policyStr).firstOrNull
-        : null;
-
-    final success = await _service.registerApp(
-      bundleId: bundleId,
-      receivePolicy: receivePolicy,
-    );
-
-    if (!success) {
-      return Response(503,
-        body: jsonEncode({'error': 'Discovery service not available'}),
-        headers: {'content-type': 'application/json'},
-      );
-    }
-
-    return Response.ok(
-      jsonEncode({'status': 'registered', 'bundleId': bundleId}),
-      headers: {'content-type': 'application/json'},
-    );
-  }
-
-  Future<Response> _unregister(Request request) async {
-    final token = bearerTokenFrom(request);
-    if (token == null) return unauthorizedResponse();
-
-    final bundleId = _appKitService.bundleIdForToken(token);
-    if (bundleId == null) return unauthorizedResponse('Invalid app token');
-
-    _service.unregisterApp(bundleId);
-
-    return Response.ok(
-      jsonEncode({'status': 'unregistered', 'bundleId': bundleId}),
-      headers: {'content-type': 'application/json'},
-    );
+    return token != null && _appKitService.isTokenValid(token);
   }
 
   Future<Response> _getPeers(Request request) async {
-    if (!_service.isAvailable) {
-      return Response.ok(
-        jsonEncode([]),
-        headers: {'content-type': 'application/json'},
-      );
+    if (!_hasValidToken(request)) {
+      return unauthorizedResponse('Invalid app token');
     }
 
-    final token = bearerTokenFrom(request);
-    final callerBundleId =
-        token != null ? _appKitService.bundleIdForToken(token) : null;
-
-    final peers = _service.getPeers(callerBundleId: callerBundleId);
+    final peers = _service.getPeers();
     return Response.ok(
       jsonEncode(peers.map((p) => p.toJson()).toList()),
       headers: {'content-type': 'application/json'},
@@ -105,6 +50,10 @@ class DiscoveryKitController {
   }
 
   Response _streamPeers(Request request) {
+    if (!_hasValidToken(request)) {
+      return unauthorizedResponse('Invalid app token');
+    }
+
     final peerStream = _service.getPeerEventStream();
     if (peerStream == null) {
       return Response.ok(
@@ -117,10 +66,6 @@ class DiscoveryKitController {
       );
     }
 
-    final token = bearerTokenFrom(request);
-    final callerBundleId =
-        token != null ? _appKitService.bundleIdForToken(token) : null;
-
     StreamSubscription<PeerDeviceEvent>? sub;
     final controller = StreamController<List<int>>(
       onCancel: () => sub?.cancel(),
@@ -128,28 +73,9 @@ class DiscoveryKitController {
 
     sub = peerStream.listen(
       (event) {
-        final device = event.device;
-        // Apply same app-level filtering as getPeers
-        final Map<String, dynamic> deviceJson;
-        if (callerBundleId != null) {
-          final filteredApps = device.apps
-              .where((a) => !a.isDeviceLevel
-                  && a.bundleId != null
-                  && a.bundleId == callerBundleId)
-              .toList();
-          if (filteredApps.isEmpty && event.type != PeerDeviceEventType.left) {
-            return;
-          }
-          deviceJson = device.toJson();
-          deviceJson['apps'] = filteredApps.map((a) => a.toJson()).toList();
-        } else {
-          deviceJson = device.toJson();
-          deviceJson['apps'] = <Map<String, dynamic>>[];
-        }
-
         final data = jsonEncode({
           'type': event.type.name,
-          'device': deviceJson,
+          'device': event.device.toJson(),
         });
         controller.add(utf8.encode('event: peer.${event.type.name}\ndata: $data\n\n'));
       },
@@ -168,10 +94,11 @@ class DiscoveryKitController {
   }
 
   Future<Response> _getSelf(Request request) async {
-    final token = bearerTokenFrom(request);
-    final bundleId = token != null ? _appKitService.bundleIdForToken(token) : null;
+    if (!_hasValidToken(request)) {
+      return unauthorizedResponse('Invalid app token');
+    }
 
-    final selfInfo = _service.getSelfInfo(callerBundleId: bundleId);
+    final selfInfo = _service.getSelfInfo();
     if (selfInfo == null) {
       return Response.ok(
         jsonEncode({'nearbyTransferEnabled': false}),

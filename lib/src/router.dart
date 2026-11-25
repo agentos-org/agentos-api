@@ -270,8 +270,6 @@ Router createGatewayRouter({
   // DiscoveryKit API (nearby device discovery)
   final discoveryKitService = DiscoveryKitService(
     serviceLocator: serviceLocator,
-    authKitService: authKitService,
-    appKitService: appKitService,
   );
   final discoveryKitController = DiscoveryKitController(
     service: discoveryKitService,
@@ -285,12 +283,10 @@ Router createGatewayRouter({
   // TransferKit API (file transfer between devices)
   final transferKitService = TransferKitService(
     serviceLocator: serviceLocator,
-    appKitService: appKitService,
   );
   final transferKitController = TransferKitController(
     transferKitService: transferKitService,
     appKitService: appKitService,
-    authKitService: authKitService,
   );
   router.mount(
     '${ApiConfig.transferkitPath}/',

@@ -1666,23 +1666,15 @@ Response: `200 OK`
 
 ## DiscoveryKit
 
-DiscoveryKit provides nearby AgentOS device discovery. Apps register
-themselves as discoverable, query for peer devices, and subscribe to
-real-time peer events via SSE.
+DiscoveryKit provides device-level discovery of nearby AgentOS devices. Apps
+can list the devices in the local network, subscribe to real-time device
+events via SSE and query the info of the current device. Apps are never
+advertised to other devices and cannot see other apps on a device.
 
-All endpoints require an AppKit-issued bearer token.
+All endpoints require an AppKit-issued bearer token. Requests with a missing
+or unregistered token are rejected with `401`.
 
 ### Schemas
-
-#### PeerApp
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `bundleId` | `string` | No | App bundle ID. |
-| `userId` | `string` | No | Stable per-app user ID from AuthKit. |
-| `username` | `string` | No | User display name. |
-| `appName` | `string` | No | App display name. |
-| `avatarUrl` | `string` | No | User avatar URL. |
 
 #### PeerDevice
 
@@ -1696,47 +1688,13 @@ All endpoints require an AppKit-issued bearer token.
 | `host` | `string` | Yes | Device IP address. |
 | `port` | `integer` | Yes | Device service port. |
 | `online` | `boolean` | Yes | Whether the device is currently reachable. |
-| `apps` | `PeerApp[]` | Yes | Registered apps on the device. |
 
 ### Endpoints
 
-#### POST /discoverykit/register
-
-Register the current app as discoverable. The gateway resolves user identity
-and app name from the AuthKit grant associated with the token's `bundleId`.
-
-Request body:
-
-```json
-{"receivePolicy":"autoAccept"}
-```
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `receivePolicy` | `string` | No | `autoAccept` or `requireConfirm`. Defaults to `autoAccept`. |
-
-Response: `200 OK`
-
-```json
-{"status":"registered","bundleId":"com.demo.app"}
-```
-
-Returns `503` if the discovery service is not available.
-
-#### POST /discoverykit/unregister
-
-Remove the current app from discovery broadcast.
-
-Response: `200 OK`
-
-```json
-{"status":"unregistered","bundleId":"com.demo.app"}
-```
-
 #### GET /discoverykit/peers
 
-List discovered peer devices. With an AppKit token, only peers running the
-same `bundleId` are returned (app-level scan).
+List the nearby peer devices. The current device is never included. Returns
+an empty list when nearby transfer is disabled.
 
 Response: `200 OK` (`PeerDevice[]`)
 
@@ -1748,15 +1706,8 @@ Response: `200 OK` (`PeerDevice[]`)
     "deviceName": "MacBook Pro",
     "deviceType": "desktop",
     "host": "192.168.1.100",
-    "port": 8888,
-    "online": true,
-    "apps": [
-      {
-        "bundleId": "com.demo.app",
-        "userId": "a1b2c3...",
-        "username": "AgentOS User"
-      }
-    ]
+    "port": 53417,
+    "online": true
   }
 ]
 ```
@@ -1785,7 +1736,7 @@ Event types: `joined`, `left`, `updated`.
 #### GET /discoverykit/self
 
 Get the current device's own info in the same structure as a `PeerDevice`,
-plus status fields.
+plus the nearby transfer switch state.
 
 Response: `200 OK`
 
@@ -1795,22 +1746,24 @@ Response: `200 OK`
   "name": "AgentOS User",
   "deviceName": "MacBook Pro",
   "deviceType": "desktop",
-  "host": "192.168.1.50",
-  "port": 8888,
+  "host": "127.0.0.1",
+  "port": 53417,
   "online": true,
-  "apps": [],
-  "nearbyTransferEnabled": true,
-  "registered": true
+  "nearbyTransferEnabled": true
 }
 ```
 
 ## TransferKit
 
-TransferKit provides cross-device file transfer between AgentOS devices.
-It handles sending files, tracking progress, managing receive policies,
-and persisting transfer history.
+TransferKit lets an app send files to a nearby AgentOS device. The receiving
+device handles the incoming files in its built-in nearby transfer UI (accept,
+decline, save location and history). Apps can send files and view or cancel
+their own transfers; they cannot receive files, set a receive policy or read
+the transfer history.
 
-All endpoints require an AppKit-issued bearer token.
+All endpoints require an AppKit-issued bearer token. Requests with a missing
+or unregistered token are rejected with `401`. An app can only access the
+transfers it started; other transfers are reported as not found.
 
 ### Schemas
 
@@ -1832,68 +1785,20 @@ All endpoints require an AppKit-issued bearer token.
 | `progress` | `number` | Yes | Overall progress 0.0–1.0. |
 | `targetDeviceId` | `string` | Yes | Target device fingerprint. |
 | `bundleId` | `string` | Yes | Sender app bundle ID. |
-| `userId` | `string` | No | Sender user ID. |
-| `targetBundleId` | `string` | No | Target app bundle ID. |
 | `files` | `TransferFileInfo[]` | Yes | Files being transferred. |
 | `errorMessage` | `string` | No | Error details when `state` is `failed`. |
-
-#### IncomingTransferEvent
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `transferId` | `string` | Yes | Transfer session ID. |
-| `fromDeviceId` | `string` | Yes | Sender device fingerprint. |
-| `fromName` | `string` | Yes | Sender display name. |
-| `sourceBundleId` | `string` | Yes | Sender app bundle ID. |
-| `targetBundleId` | `string` | No | Target app bundle ID. |
-| `autoAccepted` | `boolean` | Yes | Whether the transfer was auto-accepted. |
-| `files` | `ReceivedFileInfo[]` | Yes | Received file details. |
-
-#### ReceivedFileInfo
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `fileName` | `string` | Yes | File name. |
-| `size` | `integer` | Yes | File size in bytes. |
-| `savedPath` | `string` | Yes | Absolute path where the file was saved. |
-| `mimeType` | `string` | No | MIME type. |
-
-#### TransferHistoryRecord
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | Yes | Record ID. |
-| `direction` | `string` | Yes | `send` or `receive`. |
-| `peerDeviceId` | `string` | Yes | Peer device fingerprint. |
-| `peerName` | `string` | Yes | Peer display name. |
-| `peerAvatarUrl` | `string` | No | Peer avatar URL. |
-| `files` | `TransferHistoryFile[]` | Yes | Transferred files. |
-| `totalSize` | `integer` | Yes | Total size in bytes. |
-| `state` | `string` | Yes | Final transfer state. |
-| `timestamp` | `string` | Yes | ISO timestamp. |
-| `savedDir` | `string` | No | Directory where received files were saved. |
-
-#### TransferHistoryFile
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `fileName` | `string` | Yes | File name. |
-| `size` | `integer` | Yes | File size in bytes. |
-| `filePath` | `string` | No | File path. |
 
 ### Endpoints
 
 #### POST /transferkit/send
 
-Send files to a target device. File paths are validated against the app's
-sandboxed data directory.
+Send files to a target device discovered through DiscoveryKit.
 
 Request body:
 
 ```json
 {
   "targetDeviceId": "abc123",
-  "targetBundleId": "com.demo.app",
   "files": [
     {
       "fileName": "report.pdf",
@@ -1908,7 +1813,6 @@ Request body:
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `targetDeviceId` | `string` | Yes | Target device fingerprint. |
-| `targetBundleId` | `string` | No | Target app bundle ID for app-level transfer. |
 | `files` | `TransferFileInfo[]` | Yes | Files to send (non-empty). |
 
 Response: `200 OK` (`TransferSession`)
@@ -1931,17 +1835,17 @@ target device is unreachable.
 
 #### GET /transferkit/transfers
 
-List active transfers for the current app.
+List the transfers started by the current app.
 
 Response: `200 OK` (`TransferSession[]`)
 
 #### GET /transferkit/transfers/\<transferId\>/status
 
-Get the status of a specific transfer.
+Get the status of a transfer started by the current app.
 
 Response: `200 OK` (`TransferSession`)
 
-Returns `404` if the transfer is not found.
+Returns `404` if the transfer is not found or belongs to another app.
 
 #### GET /transferkit/transfers/\<transferId\>/stream
 
@@ -1958,9 +1862,11 @@ data: {"transferId":"tf-1","state":"completed","progress":1.0,...}
 The stream closes automatically when the transfer reaches `completed` or
 `failed` state. A keep-alive comment is sent every 15 seconds.
 
+Returns `404` if the transfer is not found or belongs to another app.
+
 #### POST /transferkit/transfers/\<transferId\>/cancel
 
-Cancel an in-progress transfer.
+Cancel an in-progress transfer started by the current app.
 
 Response: `200 OK`
 
@@ -1969,118 +1875,8 @@ Response: `200 OK`
 ```
 
 Returns `400` if the transfer cannot be cancelled (already completed or
-cancelled).
-
-#### POST /transferkit/transfers/\<transferId\>/respond
-
-Accept or decline an incoming transfer (used with `requireConfirm` policy).
-
-Request body:
-
-```json
-{"accept": true}
-```
-
-Response: `200 OK`
-
-```json
-{"status":"accepted"}
-```
-
-Returns `404` if the transfer is not found or was already responded to.
-
-#### GET /transferkit/receive/stream
-
-Subscribe to incoming file transfer events via SSE. Events are filtered to
-the current app's `bundleId`.
-
-Response: `200 OK`, `text/event-stream`
-
-```text
-event: file.received
-data: {"transferId":"tf-2","fromDeviceId":"def456","fromName":"Other Device","sourceBundleId":"com.demo.app","autoAccepted":true,"files":[{"fileName":"photo.jpg","size":2097152,"savedPath":"/received/photo.jpg"}]}
-```
-
-A keep-alive comment is sent every 15 seconds.
-
-#### PUT /transferkit/receive/policy
-
-Set the file receive policy for the current app.
-
-Request body:
-
-```json
-{"policy":"requireConfirm"}
-```
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `policy` | `string` | Yes | `autoAccept` or `requireConfirm`. |
-
-Response: `200 OK`
-
-```json
-{"policy":"requireConfirm","bundleId":"com.demo.app"}
-```
-
-#### GET /transferkit/receive/policy
-
-Get the current file receive policy.
-
-Response: `200 OK`
-
-```json
-{"policy":"autoAccept","bundleId":"com.demo.app"}
-```
-
-#### GET /transferkit/history
-
-Get transfer history records.
-
-Query:
-
-| Field | Type | Required |
-| --- | --- | --- |
-| `deviceId` | `string` | No |
-| `userId` | `string` | No |
-
-Response: `200 OK` (`TransferHistoryRecord[]`)
-
-#### DELETE /transferkit/history/\<recordId\>
-
-Delete a specific history record.
-
-Query:
-
-| Field | Type | Required |
-| --- | --- | --- |
-| `deviceId` | `string` | No |
-| `userId` | `string` | No |
-
-Response: `200 OK`
-
-```json
-{"status":"deleted"}
-```
-
-Returns `404` if the record is not found.
-
-#### DELETE /transferkit/history
-
-Clear all history records for a scope.
-
-Query:
-
-| Field | Type | Required |
-| --- | --- | --- |
-| `deviceId` | `string` | No |
-| `userId` | `string` | No |
-
-Response: `200 OK`
-
-```json
-{"status":"cleared"}
-```
+cancelled). Returns `404` if the transfer is not found or belongs to another
+app.
 
 ## Root
 

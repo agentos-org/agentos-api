@@ -10,8 +10,8 @@ This gateway provides a single entry point for all local AI services:
 - **ModelKit**: Task-oriented model services (chat, embedding, ASR, TTS, decision)
 - **HarnessKit**: AppKit-authenticated routing to the AgentOS-managed Harness runtime
 - **AuthKit**: Third-party app OAuth-like authentication
-- **DiscoveryKit**: Nearby AgentOS device discovery
-- **TransferKit**: Cross-device file transfer
+- **DiscoveryKit**: Device-level discovery of nearby AgentOS devices
+- **TransferKit**: Send files to nearby AgentOS devices
 
 Detailed HTTP API reference:
 - [API.md](API.md)
@@ -416,45 +416,31 @@ updates occur.
 
 ## DiscoveryKit API
 
-DiscoveryKit enables nearby AgentOS device discovery via mDNS/TLS. All
+DiscoveryKit provides device-level discovery of nearby AgentOS devices. All
 DiscoveryKit routes require the Bearer token returned by `POST /appkit/register`.
+Apps can only query devices; they are never advertised to other devices.
 
 Supported routes:
 
-- `GET /discoverykit/peers` - List currently discovered nearby peers
-- `GET /discoverykit/peers/stream` - SSE stream of real-time peer
-  discovery/departure events
-- `GET /discoverykit/self` - Get this device's discovery identity
-- `POST /discoverykit/register` - Register this device for discovery (accepts
-  optional `receivePolicy`: `auto` | `confirmation`)
-- `POST /discoverykit/unregister` - Unregister this device from discovery
+- `GET /discoverykit/peers` - List currently discovered nearby devices
+- `GET /discoverykit/peers/stream` - SSE stream of real-time device
+  join/leave events
+- `GET /discoverykit/self` - Get this device's own info
 
 The peer stream emits events in real time as nearby devices appear or disappear.
-Discovery status refreshes are propagated immediately.
 
 ## TransferKit API
 
-TransferKit provides secure cross-device file transfer between AgentOS devices.
-All TransferKit routes require the Bearer token returned by
-`POST /appkit/register`.
+TransferKit lets an app send files to a nearby AgentOS device. The receiving
+device handles incoming files in its built-in nearby transfer UI. All
+TransferKit routes require the Bearer token returned by
+`POST /appkit/register`, and an app can only access the transfers it started.
 
 Supported routes:
 
-- `POST /transferkit/send` - Initiate a file transfer to a discovered peer
-- `GET /transferkit/transfers` - List active/recent transfers
+- `POST /transferkit/send` - Send files to a discovered device
+- `GET /transferkit/transfers` - List the transfers started by the app
 - `GET /transferkit/transfers/<transferId>/status` - Get transfer status
 - `GET /transferkit/transfers/<transferId>/stream` - SSE stream of transfer
   progress events
 - `POST /transferkit/transfers/<transferId>/cancel` - Cancel an active transfer
-- `POST /transferkit/transfers/<transferId>/respond` - Accept or reject an
-  incoming transfer request (for `confirmation` receive policy)
-- `GET /transferkit/receive/stream` - SSE stream of incoming transfer requests
-- `PUT /transferkit/receive/policy` - Set the file receive policy
-- `GET /transferkit/receive/policy` - Get the current receive policy
-- `GET /transferkit/history` - List transfer history records
-- `DELETE /transferkit/history/<recordId>` - Delete a specific history record
-- `DELETE /transferkit/history` - Clear all transfer history
-
-Receive policies:
-- `autoAccept`: automatically accept incoming transfers
-- `requireConfirm`: require explicit user/app confirmation per transfer

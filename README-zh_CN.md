@@ -10,8 +10,8 @@
 - **ModelKit**：基于任务的模型服务（chat、embedding、ASR、TTS、decision）
 - **HarnessKit**：将 AppKit 鉴权后的请求路由到 AgentOS 唯一的 Harness runtime
 - **AuthKit**：第三方应用 OAuth 认证
-- **DiscoveryKit**：附近 AgentOS 设备发现
-- **TransferKit**：跨设备文件传输
+- **DiscoveryKit**：附近 AgentOS 设备的设备级发现
+- **TransferKit**：向附近的 AgentOS 设备发送文件
 
 详细 HTTP API 文档：
 - [API.md](API.md)
@@ -380,41 +380,28 @@ AuthKit 为第三方应用提供类 OAuth 的认证能力，用于访问 AgentOS
 
 ## DiscoveryKit API
 
-DiscoveryKit 通过 mDNS/TLS 实现附近 AgentOS 设备发现。
+DiscoveryKit 提供附近 AgentOS 设备的设备级发现能力。
 所有 DiscoveryKit 路由都需要通过 `POST /appkit/register` 获取的 Bearer token。
+App 只能查询设备，不会被广播给其他设备。
 
 支持的路由：
 
 - `GET /discoverykit/peers` - 列出当前已发现的附近设备
-- `GET /discoverykit/peers/stream` - 实时设备发现/离开事件的 SSE 流
-- `GET /discoverykit/self` - 获取本设备的发现身份
-- `POST /discoverykit/register` - 注册本设备加入发现（可选传入
-  `receivePolicy`：`auto` | `confirmation`）
-- `POST /discoverykit/unregister` - 注销本设备退出发现
+- `GET /discoverykit/peers/stream` - 实时设备加入/离开事件的 SSE 流
+- `GET /discoverykit/self` - 获取本设备自身的信息
 
-设备流会在附近设备出现或消失时实时推送事件。发现状态变更会即时传播。
+设备流会在附近设备出现或消失时实时推送事件。
 
 ## TransferKit API
 
-TransferKit 提供 AgentOS 设备间的安全文件传输能力。
-所有 TransferKit 路由都需要通过 `POST /appkit/register` 获取的 Bearer token。
+TransferKit 让 App 向附近的 AgentOS 设备发送文件，接收设备在其内置的附近传输界面中处理收到的文件。
+所有 TransferKit 路由都需要通过 `POST /appkit/register` 获取的 Bearer token，
+且 App 只能访问自己发起的传输。
 
 支持的路由：
 
-- `POST /transferkit/send` - 向已发现的设备发起文件传输
-- `GET /transferkit/transfers` - 列出活跃/最近的传输
+- `POST /transferkit/send` - 向已发现的设备发送文件
+- `GET /transferkit/transfers` - 列出当前 App 发起的传输
 - `GET /transferkit/transfers/<transferId>/status` - 获取传输状态
 - `GET /transferkit/transfers/<transferId>/stream` - 传输进度事件的 SSE 流
 - `POST /transferkit/transfers/<transferId>/cancel` - 取消进行中的传输
-- `POST /transferkit/transfers/<transferId>/respond` - 接受或拒绝传入的传输请求
-  （用于 `confirmation` 接收策略）
-- `GET /transferkit/receive/stream` - 传入传输请求的 SSE 流
-- `PUT /transferkit/receive/policy` - 设置文件接收策略
-- `GET /transferkit/receive/policy` - 获取当前接收策略
-- `GET /transferkit/history` - 列出传输历史记录
-- `DELETE /transferkit/history/<recordId>` - 删除指定历史记录
-- `DELETE /transferkit/history` - 清空全部传输历史
-
-接收策略：
-- `autoAccept`：自动接受传入的文件
-- `requireConfirm`：每次传输需要用户/应用明确确认

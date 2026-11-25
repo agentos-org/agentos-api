@@ -625,42 +625,7 @@ class UserProfile {
   };
 }
 
-/// A registered app on a peer device, discovered via multicast.
-class PeerApp {
-  final String? bundleId;
-  final String? userId;
-  final String? username;
-  final String? appName;
-  final String? avatarUrl;
-
-  const PeerApp({
-    this.bundleId,
-    this.userId,
-    this.username,
-    this.appName,
-    this.avatarUrl,
-  });
-
-  bool get isDeviceLevel => userId == null;
-
-  Map<String, dynamic> toJson() => {
-    if (bundleId != null) 'bundleId': bundleId,
-    if (userId != null) 'userId': userId,
-    if (username != null) 'username': username,
-    if (appName != null) 'appName': appName,
-    if (avatarUrl != null) 'avatarUrl': avatarUrl,
-  };
-
-  factory PeerApp.fromJson(Map<String, dynamic> json) => PeerApp(
-    bundleId: json['bundleId'] as String?,
-    userId: json['userId'] as String?,
-    username: json['username'] as String?,
-    appName: json['appName'] as String?,
-    avatarUrl: json['avatarUrl'] as String?,
-  );
-}
-
-/// Nearby peer device information.
+/// Nearby peer device information (device-level only).
 class PeerDevice {
   final String deviceId;
   final String name;
@@ -670,7 +635,6 @@ class PeerDevice {
   final String host;
   final int port;
   final bool online;
-  final List<PeerApp> apps;
 
   const PeerDevice({
     required this.deviceId,
@@ -681,7 +645,6 @@ class PeerDevice {
     required this.host,
     required this.port,
     this.online = true,
-    this.apps = const [],
   });
 
   Map<String, dynamic> toJson() => {
@@ -693,27 +656,7 @@ class PeerDevice {
     'host': host,
     'port': port,
     'online': online,
-    'apps': apps.map((a) => a.toJson()).toList(),
   };
-}
-
-/// App-level discovery registration info (internal to this device).
-class DiscoveryRegistration {
-  final String bundleId;
-  final String? userId;
-  final String? username;
-  final String? appName;
-  final String? avatarUrl;
-  final FileReceivePolicy receivePolicy;
-
-  const DiscoveryRegistration({
-    required this.bundleId,
-    this.userId,
-    this.username,
-    this.appName,
-    this.avatarUrl,
-    this.receivePolicy = FileReceivePolicy.autoAccept,
-  });
 }
 
 /// Nearby transfer capability extension interface.
@@ -742,27 +685,15 @@ abstract class NearbyServiceLocator {
   Stream<PeerDeviceEvent> get peerEventStream;
 
   /// Build a PeerDevice representing this device itself for local queries.
-  ///
-  /// [excludeBundleId] omits the registration belonging to this caller so
-  /// that the caller never sees itself in the peer list.
-  PeerDevice selfDeviceAsPeer({String? excludeBundleId});
-
-  /// Register an app to be advertised via multicast discovery.
-  void registerDiscoveryApp(DiscoveryRegistration registration);
-
-  /// Unregister an app from discovery advertisement.
-  void unregisterDiscoveryApp(String bundleId);
-
-  /// All currently registered apps on this device.
-  List<DiscoveryRegistration> get registeredApps;
+  PeerDevice selfDeviceAsPeer();
 
   /// Send files to a target device.
+  ///
+  /// [bundleId] identifies the sending app and is informational only.
   Future<TransferSession> sendFiles({
     required String targetDeviceId,
     required String bundleId,
     required List<TransferFileInfo> files,
-    String? userId,
-    String? targetBundleId,
     String? targetHost,
     int? targetPort,
   });
@@ -770,18 +701,13 @@ abstract class NearbyServiceLocator {
   /// Stream of file transfer progress updates.
   Stream<TransferSession>? get fileTransferProgressStream;
 
-  /// Stream of incoming file transfer events.
-  Stream<IncomingTransferEvent> get incomingTransferStream;
+  /// Set the device-wide file receive policy.
+  ///
+  /// Receiving is owned by the host's built-in nearby transfer UI.
+  void setReceivePolicy(FileReceivePolicy policy);
 
-  /// Respond to a pending incoming transfer (accept or decline).
-  /// Returns true if the transfer was found and responded to.
-  bool respondToTransfer(String transferId, bool accept);
-
-  /// Set file receive policy for a specific app (or the default).
-  void setReceivePolicy(FileReceivePolicy policy, {String? bundleId});
-
-  /// Get file receive policy for a specific app (falls back to default).
-  FileReceivePolicy getReceivePolicy({String? bundleId});
+  /// Get the device-wide file receive policy.
+  FileReceivePolicy getReceivePolicy();
 
   /// Set the base directory for saving received files.
   void setSaveDirectory(String path);
@@ -851,8 +777,6 @@ class TransferSession {
   double progress;
   final String targetDeviceId;
   final String bundleId;
-  final String? userId;
-  final String? targetBundleId;
   final List<TransferFileInfo> files;
   String? errorMessage;
 
@@ -872,8 +796,6 @@ class TransferSession {
     this.progress = 0.0,
     required this.targetDeviceId,
     required this.bundleId,
-    this.userId,
-    this.targetBundleId,
     required this.files,
     this.errorMessage,
     this.cancelSource,
@@ -888,63 +810,8 @@ class TransferSession {
     'progress': progress,
     'targetDeviceId': targetDeviceId,
     'bundleId': bundleId,
-    if (userId != null) 'userId': userId,
-    if (targetBundleId != null) 'targetBundleId': targetBundleId,
     'files': files.map((f) => f.toJson()).toList(),
     if (errorMessage != null) 'errorMessage': errorMessage,
-  };
-}
-
-/// Incoming file transfer event.
-class IncomingTransferEvent {
-  final String transferId;
-  final String fromDeviceId;
-  final String fromName;
-  final String sourceBundleId;
-  final String? targetBundleId;
-  final bool autoAccepted;
-  final List<ReceivedFileInfo> files;
-
-  const IncomingTransferEvent({
-    required this.transferId,
-    required this.fromDeviceId,
-    required this.fromName,
-    required this.sourceBundleId,
-    this.targetBundleId,
-    this.autoAccepted = true,
-    required this.files,
-  });
-
-  Map<String, dynamic> toJson() => {
-    'transferId': transferId,
-    'fromDeviceId': fromDeviceId,
-    'fromName': fromName,
-    'sourceBundleId': sourceBundleId,
-    if (targetBundleId != null) 'targetBundleId': targetBundleId,
-    'autoAccepted': autoAccepted,
-    'files': files.map((f) => f.toJson()).toList(),
-  };
-}
-
-/// Received file info.
-class ReceivedFileInfo {
-  final String fileName;
-  final int size;
-  final String savedPath;
-  final String? mimeType;
-
-  const ReceivedFileInfo({
-    required this.fileName,
-    required this.size,
-    required this.savedPath,
-    this.mimeType,
-  });
-
-  Map<String, dynamic> toJson() => {
-    'fileName': fileName,
-    'size': size,
-    'savedPath': savedPath,
-    if (mimeType != null) 'mimeType': mimeType,
   };
 }
 
