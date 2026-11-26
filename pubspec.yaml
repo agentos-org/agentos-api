@@ -1,5 +1,5 @@
 name: agentos_api
-description: AgentOS API gateway for AgentKit, CronKit, RagKit, ToolKit, AppKit, and ModelKit.
+description: AgentOS API gateway for AgentKit, CronKit, ToolKit, AppKit, and ModelKit.
 version: 0.4.0
 repository: https://github.com/agentos-org/agentos-api
 
@@ -19,7 +19,7 @@ dependencies:
   liteagent_sdk_dart: ^0.4.1
   opentool_dart: ^3.0.0
   opentool_daemon: ^0.5.3
-  agentos_kernel: ^0.2.1
+  agentos_kernel: ^0.3.0
 
 dev_dependencies:
   http: ^1.2.2

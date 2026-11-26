@@ -38,7 +38,6 @@ class _FakeServiceLocator implements AgentOSServiceLocator {
     return switch (serviceKey) {
       ApiConfig.serviceLiteagent => 9527,
       ApiConfig.serviceOpentool => openToolPort,
-      ApiConfig.serviceEmbeddings => 9537,
       ApiConfig.serviceLlmChat => 52010,
       ApiConfig.serviceLlmEmbedding => 52030,
       ApiConfig.serviceLlmTts => 52040,

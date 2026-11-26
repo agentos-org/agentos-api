@@ -429,7 +429,6 @@ abstract class AgentOSServiceLocator {
   /// [serviceKey] Service identifier, supported values:
   /// - 'liteagent': LiteAgent agent service
   /// - 'opentool': OpenTool tool service
-  /// - 'embeddings': Embeddings server
   /// - 'llm_chat': Chat service (text + vision)
   /// - 'llm_embedding': LLM embedding model service
   /// - 'llm_tts': Text-to-speech service
@@ -934,7 +933,6 @@ class DefaultServiceLocator implements AgentOSServiceLocator {
   static const Map<String, int> _defaultPorts = {
     'liteagent': 9527,
     'opentool': 19627,
-    'embeddings': 9537,
     'llm_chat': 52010,
     'llm_embedding': 52030,
     'llm_tts': 52040,

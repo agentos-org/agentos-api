@@ -38,9 +38,6 @@ class ApiConfig {
   /// CronKit API path (cron task management)
   static const String cronkitPath = '/cronkit';
 
-  /// RagKit API path (RAG knowledge management and query)
-  static const String ragkitPath = '/ragkit';
-
   /// AuthKit API path (launchUri delivery to Desktop; login session is internal).
   static const String authkitPath = '/authkit';
 
@@ -83,7 +80,6 @@ class ApiConfig {
   /// Service identifier constants
   static const String serviceLiteagent = 'liteagent';
   static const String serviceOpentool = 'opentool';
-  static const String serviceEmbeddings = 'embeddings';
 
   /// Unified chat service identifier (text + vision).
   static const String serviceLlmChat = 'llm_chat';
@@ -105,9 +101,6 @@ class ApiConfig {
 
   /// Internal OpenTool tool-service path prefix hidden behind ToolKit.
   static const String defaultOpentoolPrefix = '/opentool-daemon/tools';
-
-  /// Embeddings server default port
-  static const int defaultEmbeddingsPort = 9537;
 
   /// Harness sidecar default port.
   static const int defaultHarnessPort = 9538;
@@ -157,7 +150,6 @@ class ApiConfig {
 
   static const String liteagentName = 'LiteAgent';
   static const String opentoolName = 'OpenTool';
-  static const String embeddingsName = 'Embeddings';
 
   /// Unified chat display name (text + vision).
   static const String llmChatName = 'Chat';
@@ -171,7 +163,6 @@ class ApiConfig {
 
   static const String liteagentNameZh = 'LiteAgent';
   static const String opentoolNameZh = 'OpenTool';
-  static const String embeddingsNameZh = 'Embeddings';
 
   /// Unified chat Chinese display name.
   static const String llmChatNameZh = '对话';
@@ -187,8 +178,6 @@ class ApiConfig {
         return liteagentName;
       case serviceOpentool:
         return opentoolName;
-      case serviceEmbeddings:
-        return embeddingsName;
       case serviceLlmChat:
         return llmChatName;
       case serviceLlmEmbedding:
@@ -210,8 +199,6 @@ class ApiConfig {
         return liteagentNameZh;
       case serviceOpentool:
         return opentoolNameZh;
-      case serviceEmbeddings:
-        return embeddingsNameZh;
       case serviceLlmChat:
         return llmChatNameZh;
       case serviceLlmEmbedding:

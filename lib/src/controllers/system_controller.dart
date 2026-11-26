@@ -39,8 +39,6 @@ class SystemController {
           'AgentKit API (Agent service, requires Token)',
       '${ApiConfig.cronkitPath}/*':
           'CronKit API (Cron task management, requires Token)',
-      '${ApiConfig.ragkitPath}/*':
-          'RagKit API (RAG knowledge/query, requires Token)',
       '${ApiConfig.appkitPath}/*': 'AppKit API (App registration/subscription)',
       '${ApiConfig.toolkitPath}/*': 'ToolKit API (requires Token)',
       '${ApiConfig.modelChatPath}/*':
@@ -95,7 +93,6 @@ class SystemController {
         'llmServicesReady': readiness.llmServicesReady,
         'liteAgentReady': readiness.liteAgentReady,
         'openToolDaemonReady': readiness.openToolDaemonReady,
-        'embeddingsReady': readiness.embeddingsReady,
         'reasons': readiness.reasons,
       }),
       headers: {'Content-Type': 'application/json'},

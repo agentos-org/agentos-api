@@ -1,5 +1,10 @@
 ## Unreleased
 
+- **Breaking:** Remove RagKit (`/ragkit/*`), the `ApiConfig.ragkitPath` and `ApiConfig.serviceEmbeddings` constants,
+  `KernelBootstrapResult.syncEmbeddingsFromServiceLocator` and the `embeddings*` / `requireEmbeddings` parameters of the
+  kernel bootstrap helpers. `GET /ready` no longer reports `embeddingsReady`.
+- Require `agentos_kernel` 0.3.0. Embedding models stay available through `/modelkit/embedding/*`, app model
+  registration (`task=embedding`), platform models and custom remote models.
 - `GET /modelkit/models` entries of system models (`source` = `platform`) that are not benefit card models now carry
   `billingType` (`free`, `plan` or `payAsYouGo`), omitted when unknown and for every other model (benefit card, local,
   custom and app models). `LlmModelInfo` gained the `billingType` field (`LlmModelBillingType`) and `billingJson`.

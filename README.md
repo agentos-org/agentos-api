@@ -4,7 +4,6 @@ configured to enable running with [Docker](https://www.docker.com/).
 This gateway provides a single entry point for all local AI services:
 - **AgentKit**: Session initialization and chat (implemented via LiteAgent SDK)
 - **CronKit**: Cron task management (powered by agentos_kernel)
-- **RagKit**: RAG knowledge base management and query (powered by agentos_kernel)
 - **AppKit**: Application registration and subscription
 - **ToolKit**: Tool execution through the gateway
 - **ModelKit**: Task-oriented model services (chat, embedding, ASR, TTS, decision)
@@ -259,36 +258,6 @@ to indicate how the run was started (for example, `manual` or `scheduler`).
 run. CronKit does not expose SSE or subscribe-based cron execution streaming.
 
 If kernel cron is unavailable, CronKit returns `503`.
-
-## RagKit API
-
-RagKit exposes kernel-backed RAG base, document, sync, and query endpoints.
-All RagKit routes require a Bearer token issued by `POST /appkit/register`.
-
-RagKit authorization is split by app identity:
-
-- Write operations are restricted to the owner `bundleId`
-- Read and query operations are shared within the same `appGroupId`
-
-That means the app that created a RAG base can update/delete/sync it, while
-other apps in the same app group can still list and query that base.
-
-Supported routes:
-
-- `GET /ragkit/base?baseId=<id>`
-- `GET /ragkit/base/list?offset=<n>&limit=<n>`
-- `POST /ragkit/base/create`
-- `POST /ragkit/base/update`
-- `POST /ragkit/base/delete`
-- `GET /ragkit/document?baseId=<id>&documentId=<id>`
-- `GET /ragkit/document/list?baseId=<id>&offset=<n>&limit=<n>`
-- `POST /ragkit/document/upsert`
-- `POST /ragkit/document/upsertBatch`
-- `POST /ragkit/document/delete`
-- `POST /ragkit/sync/document`
-- `POST /ragkit/sync/base`
-- `POST /ragkit/sync/retryFailed`
-- `POST /ragkit/query`
 
 ## ToolKit API
 

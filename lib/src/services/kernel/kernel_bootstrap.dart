@@ -97,104 +97,12 @@ class KernelBootstrapResult {
     return true;
   }
 
-  /// Updates embeddings service config from ServiceLocator at runtime.
-  ///
-  /// Returns true when embeddings config is successfully injected.
-  Future<bool> syncEmbeddingsFromServiceLocator(
-    AgentOSServiceLocator serviceLocator, {
-    String embeddingsApiKey = '',
-    String embeddingsDocsName = 'agentos_default_embeddings',
-    String? embeddingsModel,
-  }) async {
-    final kernelService = this.kernelService;
-    if (kernelService == null) {
-      return false;
-    }
-    final embeddingsPort = await serviceLocator.getServicePort(
-      ApiConfig.serviceEmbeddings,
-    );
-    if (embeddingsPort == null) {
-      _kernelBootstrapLogger.info(
-        'KernelBootstrap syncEmbeddings: skipped because embeddings service is not running.',
-      );
-      return false;
-    }
-    final llmModelList = await serviceLocator.getLlmModelList();
-    _kernelBootstrapLogger.info(
-      'KernelBootstrap syncEmbeddings: service locator returned ${llmModelList.length} model(s): ${llmModelList.map((model) => '${model.name}[type=${model.type},params=${model.parameters},tags=${model.tags.join("/")}]').join(",")}',
-    );
-    final availableEmbeddingModels = llmModelList
-        .where(supportsEmbeddingInference)
-        .toList();
-    _kernelBootstrapLogger.info(
-      'KernelBootstrap syncEmbeddings: detected ${availableEmbeddingModels.length} embedding model(s): ${availableEmbeddingModels.map((model) => model.name).join(",")}',
-    );
-    final requestedEmbeddingsModel = embeddingsModel?.trim();
-    final selectedEmbeddingModel = _selectEmbeddingModel(
-      availableEmbeddingModels,
-      requestedEmbeddingsModel,
-    );
-    final resolvedEmbeddingsModel =
-        selectedEmbeddingModel?.name.trim() ?? requestedEmbeddingsModel;
-    if (resolvedEmbeddingsModel == null || resolvedEmbeddingsModel.isEmpty) {
-      _kernelBootstrapLogger.warning(
-        'KernelBootstrap syncEmbeddings: embeddings service is running on port $embeddingsPort, but no embeddings model is available from service locator.',
-      );
-      return false;
-    }
-
-    String? embeddingModelBaseUrl;
-    String? embeddingModelApiKey;
-    if (selectedEmbeddingModel?.isRemote ?? false) {
-      embeddingModelBaseUrl = _normalizeEmbeddingsModelBaseUrl(
-        selectedEmbeddingModel!.baseUrl ?? '',
-      );
-      // Passing an explicit empty key prevents Kernel's legacy compatibility
-      // fallback from forwarding the vector-store key to a remote model.
-      embeddingModelApiKey = selectedEmbeddingModel.apiKey ?? '';
-    } else {
-      final llmEmbeddingPort = await serviceLocator.getServicePort(
-        ApiConfig.serviceLlmEmbedding,
-        modelId: selectedEmbeddingModel?.id,
-      );
-      if (llmEmbeddingPort != null) {
-        embeddingModelBaseUrl = 'http://localhost:$llmEmbeddingPort';
-      }
-    }
-    if (embeddingModelBaseUrl == null || embeddingModelBaseUrl.isEmpty) {
-      _kernelBootstrapLogger.warning(
-        'KernelBootstrap syncEmbeddings: model=$resolvedEmbeddingsModel is available, but its inference endpoint is not.',
-      );
-      return false;
-    }
-
-    final modelRoute = selectedEmbeddingModel?.isRemote ?? false
-        ? 'remote'
-        : 'local';
-    _kernelBootstrapLogger.info(
-      'KernelBootstrap syncEmbeddings: configuring embeddings on port $embeddingsPort with model=$resolvedEmbeddingsModel route=$modelRoute.',
-    );
-    return kernelService.updateEmbeddingsConfig(
-      kernel.EmbeddingsConfig(
-        baseUrl: 'http://localhost:$embeddingsPort',
-        embeddingModelBaseUrl: embeddingModelBaseUrl,
-        apiKey: embeddingsApiKey,
-        embeddingModelApiKey: embeddingModelApiKey,
-        docsName: embeddingsDocsName,
-        model: resolvedEmbeddingsModel,
-      ),
-    );
-  }
-
   /// Syncs known runtime-updatable services from ServiceLocator.
   ///
   /// Returns true when at least one service setting is updated.
   Future<bool> syncServicesFromServiceLocator(
     AgentOSServiceLocator serviceLocator, {
     String llmApiKey = '',
-    String embeddingsApiKey = '',
-    String embeddingsDocsName = 'agentos_default_embeddings',
-    String? embeddingsModel,
   }) async {
     final liteagentUpdated = await syncLiteagentBaseUrlFromServiceLocator(
       serviceLocator,
@@ -206,23 +114,13 @@ class KernelBootstrapResult {
     final openToolUpdated = await syncOpenToolDaemonFromServiceLocator(
       serviceLocator,
     );
-    final embeddingsUpdated = await syncEmbeddingsFromServiceLocator(
-      serviceLocator,
-      embeddingsApiKey: embeddingsApiKey,
-      embeddingsDocsName: embeddingsDocsName,
-      embeddingsModel: embeddingsModel,
-    );
-    return liteagentUpdated ||
-        llmUpdated ||
-        openToolUpdated ||
-        embeddingsUpdated;
+    return liteagentUpdated || llmUpdated || openToolUpdated;
   }
 
   kernel.KernelReadiness? getReadiness({
     bool requireLlm = true,
     bool requireLiteAgent = true,
     bool requireOpenToolDaemon = false,
-    bool requireEmbeddings = false,
   }) {
     final kernelService = this.kernelService;
     if (kernelService == null) {
@@ -232,36 +130,8 @@ class KernelBootstrapResult {
       requireLlm: requireLlm,
       requireLiteAgent: requireLiteAgent,
       requireOpenToolDaemon: requireOpenToolDaemon,
-      requireEmbeddings: requireEmbeddings,
     );
   }
-}
-
-LlmModelInfo? _selectEmbeddingModel(
-  List<LlmModelInfo> availableModels,
-  String? requestedModel,
-) {
-  if (requestedModel == null || requestedModel.isEmpty) {
-    return availableModels.isEmpty ? null : availableModels.first;
-  }
-  for (final model in availableModels) {
-    if (model.id == requestedModel ||
-        model.name == requestedModel ||
-        (model.alias.isNotEmpty && model.alias == requestedModel)) {
-      return model;
-    }
-  }
-  return null;
-}
-
-String _normalizeEmbeddingsModelBaseUrl(String baseUrl) {
-  final normalized = baseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
-  // lite_embeddings_dart delegates to dart_openai_sdk, which appends its own
-  // `/v1` version segment before `/embeddings`.
-  if (normalized.toLowerCase().endsWith('/v1')) {
-    return normalized.substring(0, normalized.length - 3);
-  }
-  return normalized;
 }
 
 class KernelBootstrap {
@@ -290,10 +160,10 @@ class KernelBootstrap {
       liteAgentSdk: liteAgentSdk,
     );
     await result.syncServicesFromServiceLocator(serviceLocator);
-    final readiness = result.getReadiness(requireEmbeddings: true);
+    final readiness = result.getReadiness();
     if (readiness != null) {
       _kernelBootstrapLogger.info(
-        'KernelBootstrap createKernel: llmConfigured=${readiness.llmConfigured} llmServicesReady=${readiness.llmServicesReady} liteAgentReady=${readiness.liteAgentReady} openToolDaemonReady=${readiness.openToolDaemonReady} embeddingsReady=${readiness.embeddingsReady}',
+        'KernelBootstrap createKernel: llmConfigured=${readiness.llmConfigured} llmServicesReady=${readiness.llmServicesReady} liteAgentReady=${readiness.liteAgentReady} openToolDaemonReady=${readiness.openToolDaemonReady}',
       );
       if (readiness.reasons.isNotEmpty) {
         _kernelBootstrapLogger.info(

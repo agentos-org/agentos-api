@@ -4,7 +4,6 @@
 该网关为所有本地 AI 服务提供统一入口：
 - **AgentKit**：Session 初始化与对话（基于 LiteAgent SDK）
 - **CronKit**：定时任务管理（基于 agentos_kernel）
-- **RagKit**：RAG 知识库管理与检索（基于 agentos_kernel）
 - **AppKit**：应用注册与订阅
 - **ToolKit**：通过网关访问工具执行能力
 - **ModelKit**：基于任务的模型服务（chat、embedding、ASR、TTS、decision）
@@ -239,36 +238,6 @@ IANA 时区名称，例如 `Asia/Shanghai`；Cron 会按该时区计算，计划
 当前 CronKit 不提供 cron 执行过程的 SSE 或订阅式流输出。
 
 如果 kernel 没有配置 cron 模块，CronKit 会返回 `503`。
-
-## RagKit API
-
-RagKit 暴露基于 kernel 的 RAG base、文档、同步与检索接口。
-所有 RagKit 路由都需要通过 `POST /appkit/register` 获取的 Bearer token。
-
-RagKit 的权限边界分成两层：
-
-- 写操作只允许 owner `bundleId`
-- 读和检索操作按 `appGroupId` 共享
-
-也就是说，创建某个 RAG base 的 app 可以更新、删除、同步它；同一个
-`appGroupId` 下的其他 app 则可以读取并检索这个 base。
-
-支持的路由：
-
-- `GET /ragkit/base?baseId=<id>`
-- `GET /ragkit/base/list?offset=<n>&limit=<n>`
-- `POST /ragkit/base/create`
-- `POST /ragkit/base/update`
-- `POST /ragkit/base/delete`
-- `GET /ragkit/document?baseId=<id>&documentId=<id>`
-- `GET /ragkit/document/list?baseId=<id>&offset=<n>&limit=<n>`
-- `POST /ragkit/document/upsert`
-- `POST /ragkit/document/upsertBatch`
-- `POST /ragkit/document/delete`
-- `POST /ragkit/sync/document`
-- `POST /ragkit/sync/base`
-- `POST /ragkit/sync/retryFailed`
-- `POST /ragkit/query`
 
 ## ToolKit API
 
