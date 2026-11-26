@@ -483,6 +483,8 @@ void main() {
           contextWindowSize: 64000,
           baseUrl: 'https://platform.example.test/v1',
           billingType: LlmModelBillingType.free,
+          planNameZh: '免费版',
+          planNameEn: 'Free',
         ),
         LlmModelInfo(
           id: 'remote-payg',
@@ -517,11 +519,8 @@ void main() {
           type: 'text',
           contextWindowSize: 64000,
           baseUrl: 'https://platform.example.test/v1',
-          isBenefitCard: true,
-          benefitCardId: 'card-1',
-          benefitCardName: 'Pro card',
-          // A stale billing type must never leak onto a benefit card model.
-          billingType: LlmModelBillingType.payAsYouGo,
+          billingType: LlmModelBillingType.benefitCard,
+          cardName: 'Pro card',
         ),
       ],
     );
@@ -589,34 +588,38 @@ void main() {
       expect(platform['maxOutputTokens'], 64000);
       expect(platform.containsKey('isAppModel'), isFalse);
       expect(platform.containsKey('appName'), isFalse);
+      // The old flat benefit card fields are gone; the server's billing fields replace them.
       expect(platform.containsKey('isBenefitCard'), isFalse);
       expect(platform.containsKey('benefitCardId'), isFalse);
       expect(platform.containsKey('benefitCardName'), isFalse);
       expect(platform['billingType'], 'free');
-      expect(byId['remote-payg']!['billingType'], 'payAsYouGo');
+      expect(platform['planNameZh'], '免费版');
+      expect(platform['planNameEn'], 'Free');
+      expect(platform.containsKey('cardName'), isFalse);
+      expect(byId['remote-payg']!['billingType'], 'pay as you go');
 
-      // A benefit card model stays a platform model with the plain name; the flat fields name its card.
+      // A benefit card model stays a platform model with the plain name; `cardName` names its card.
       final card = byId['remote-card']!;
       expect(card['source'], 'platform');
       expect(card['name'], 'deepseek-v4-flash');
       expect(card['alias'], 'deepseek-v4-flash');
-      expect(card['isBenefitCard'], isTrue);
-      expect(card['benefitCardId'], 'card-1');
-      expect(card['benefitCardName'], 'Pro card');
+      expect(card['billingType'], 'benefit card');
+      expect(card['cardName'], 'Pro card');
       expect(card.containsKey('isAppModel'), isFalse);
-      // Benefit card models have no billing type.
-      expect(card.containsKey('billingType'), isFalse);
+      expect(card.containsKey('isBenefitCard'), isFalse);
+      expect(card.containsKey('benefitCardId'), isFalse);
+      expect(card.containsKey('planNameZh'), isFalse);
 
-      // Only system models that are not benefit card models carry the billing type.
+      // Only system models carry the billing type.
       expect(
         byId.values.where((e) => e.containsKey('billingType')).map((e) => e['id']).toSet(),
-        {'remote-platform', 'remote-payg'},
+        {'remote-platform', 'remote-payg', 'remote-card'},
       );
 
-      // Nothing else carries the card fields.
+      // Only the benefit card model carries a card name.
       expect(
-        byId.values.where((e) => e.containsKey('isBenefitCard')).length,
-        1,
+        byId.values.where((e) => e.containsKey('cardName')).map((e) => e['id']).toList(),
+        ['remote-card'],
       );
     } finally {
       await localServer.close(force: true);

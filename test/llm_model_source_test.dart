@@ -7,10 +7,10 @@ LlmModelInfo _model({
   bool isAppModel = false,
   String? appBundleId,
   String? appName,
-  bool isBenefitCard = false,
-  String? benefitCardId,
-  String? benefitCardName,
   LlmModelBillingType? billingType,
+  String? cardName,
+  String? planNameZh,
+  String? planNameEn,
 }) {
   return LlmModelInfo(
     id: 'm',
@@ -31,10 +31,10 @@ LlmModelInfo _model({
     isAppModel: isAppModel,
     appBundleId: appBundleId,
     appName: appName,
-    isBenefitCard: isBenefitCard,
-    benefitCardId: benefitCardId,
-    benefitCardName: benefitCardName,
     billingType: billingType,
+    cardName: cardName,
+    planNameZh: planNameZh,
+    planNameEn: planNameEn,
   );
 }
 
@@ -90,9 +90,8 @@ void main() {
     test('权益卡模型仍是 platform，是否权益卡不改变 source', () {
       final model = _model(
         baseUrl: 'https://platform.example.test/v1',
-        isBenefitCard: true,
-        benefitCardId: 'card-1',
-        benefitCardName: 'Pro card',
+        billingType: LlmModelBillingType.benefitCard,
+        cardName: 'Pro card',
       );
 
       expect(model.source, LlmModelSource.platform);
@@ -142,69 +141,7 @@ void main() {
     });
   });
 
-  group('LlmModelInfo.toJson 权益卡字段', () {
-    test('权益卡模型平铺携带 isBenefitCard / benefitCardId / benefitCardName，source 不变', () {
-      final json = _model(
-        baseUrl: 'https://platform.example.test/v1',
-        isBenefitCard: true,
-        benefitCardId: 'card-1',
-        benefitCardName: 'Pro card',
-      ).toJson();
-
-      expect(json['source'], 'platform');
-      expect(json['isBenefitCard'], isTrue);
-      expect(json['benefitCardId'], 'card-1');
-      expect(json['benefitCardName'], 'Pro card');
-      // The name and alias are the plain model values.
-      expect(json['name'], 'm-name');
-      expect(json['alias'], 'm-alias');
-    });
-
-    test('非权益卡模型不携带任何权益卡字段', () {
-      for (final model in [
-        _model(),
-        _model(baseUrl: 'https://platform.example.test/v1'),
-        _model(baseUrl: 'https://example.test/v1', isCustom: true),
-        _model(
-          baseUrl: 'https://app.example.test/v1',
-          isAppModel: true,
-          appBundleId: 'com.example.app',
-        ),
-      ]) {
-        final json = model.toJson();
-        expect(json.containsKey('isBenefitCard'), isFalse);
-        expect(json.containsKey('benefitCardId'), isFalse);
-        expect(json.containsKey('benefitCardName'), isFalse);
-      }
-    });
-
-    test('未提供或为空的卡 id / 名称不会下发，标记仍保留', () {
-      final json = _model(
-        baseUrl: 'https://platform.example.test/v1',
-        isBenefitCard: true,
-        benefitCardId: 'card-1',
-        benefitCardName: '',
-      ).toJson();
-
-      expect(json['isBenefitCard'], isTrue);
-      expect(json['benefitCardId'], 'card-1');
-      expect(json.containsKey('benefitCardName'), isFalse);
-    });
-
-    test('没有标记时，残留的卡 id / 名称也不会下发', () {
-      final json = _model(
-        baseUrl: 'https://platform.example.test/v1',
-        benefitCardId: 'card-1',
-        benefitCardName: 'Pro card',
-      ).toJson();
-
-      expect(json.containsKey('isBenefitCard'), isFalse);
-      expect(json.containsKey('benefitCardId'), isFalse);
-      expect(json.containsKey('benefitCardName'), isFalse);
-    });
-  });
-
-  group('LlmModelInfo.toJson billingType', () {
+  group('LlmModelInfo.toJson 计费字段', () {
     const platformUrl = 'https://platform.example.test/v1';
 
     test('系统模型携带 billingType 的 wire 值', () {
@@ -216,54 +153,186 @@ void main() {
     });
 
     test('billingType 未知时不下发', () {
-      expect(_model(baseUrl: platformUrl).toJson().containsKey('billingType'), isFalse);
+      final json = _model(baseUrl: platformUrl).toJson();
+      for (final key in ['billingType', 'cardName', 'planNameZh', 'planNameEn']) {
+        expect(json.containsKey(key), isFalse, reason: key);
+      }
     });
 
-    test('权益卡模型不携带 billingType', () {
+    test('权益卡模型平铺携带 billingType / cardName，source 不变', () {
       final json = _model(
         baseUrl: platformUrl,
-        isBenefitCard: true,
-        benefitCardId: 'card-1',
-        billingType: LlmModelBillingType.payAsYouGo,
+        billingType: LlmModelBillingType.benefitCard,
+        cardName: 'Pro card',
       ).toJson();
-      expect(json.containsKey('billingType'), isFalse);
-      expect(json['isBenefitCard'], isTrue);
+
+      expect(json['source'], 'platform');
+      expect(json['billingType'], 'benefit card');
+      expect(json['cardName'], 'Pro card');
+      expect(json.containsKey('planNameZh'), isFalse);
+      expect(json.containsKey('planNameEn'), isFalse);
+      // The name and alias are the plain model values.
+      expect(json['name'], 'm-name');
+      expect(json['alias'], 'm-alias');
+      // The old flat fields are gone.
+      expect(json.containsKey('isBenefitCard'), isFalse);
+      expect(json.containsKey('benefitCardId'), isFalse);
+      expect(json.containsKey('benefitCardName'), isFalse);
     });
 
-    test('本地、自定义、应用模型不携带 billingType', () {
+    test('套餐模型携带 billingType 与中英文套餐名', () {
+      final json = _model(
+        baseUrl: platformUrl,
+        billingType: LlmModelBillingType.inPlan,
+        planNameZh: '专业版',
+        planNameEn: 'Pro',
+      ).toJson();
+
+      expect(json['billingType'], 'in plan');
+      expect(json['planNameZh'], '专业版');
+      expect(json['planNameEn'], 'Pro');
+      expect(json.containsKey('cardName'), isFalse);
+    });
+
+    test('空的 cardName / 套餐名不会下发', () {
+      final json = _model(
+        baseUrl: platformUrl,
+        billingType: LlmModelBillingType.benefitCard,
+        cardName: '',
+        planNameZh: '',
+        planNameEn: '',
+      ).toJson();
+
+      expect(json['billingType'], 'benefit card');
+      expect(json.containsKey('cardName'), isFalse);
+      expect(json.containsKey('planNameZh'), isFalse);
+      expect(json.containsKey('planNameEn'), isFalse);
+    });
+
+    test('本地、自定义、应用模型不携带任何计费字段', () {
       for (final model in [
-        _model(billingType: LlmModelBillingType.free),
+        _model(billingType: LlmModelBillingType.free, cardName: 'Card', planNameZh: '套餐'),
         _model(
           baseUrl: 'https://example.test/v1',
           isCustom: true,
           billingType: LlmModelBillingType.free,
+          cardName: 'Card',
         ),
         _model(
           baseUrl: 'https://app.example.test/v1',
           isAppModel: true,
           appBundleId: 'com.example.app',
-          billingType: LlmModelBillingType.plan,
+          billingType: LlmModelBillingType.inPlan,
+          planNameEn: 'Pro',
         ),
       ]) {
-        expect(model.toJson().containsKey('billingType'), isFalse);
+        final json = model.toJson();
+        for (final key in ['billingType', 'cardName', 'planNameZh', 'planNameEn']) {
+          expect(json.containsKey(key), isFalse, reason: '${model.source.wireName} $key');
+        }
         expect(model.billingJson, isEmpty);
       }
     });
   });
 
   group('LlmModelBillingType', () {
-    test('wireName 固定且互不相同', () {
+    test('wireName 与后端取值一致且互不相同', () {
       final wireNames = LlmModelBillingType.values.map((t) => t.wireName).toList();
-      expect(wireNames, ['free', 'plan', 'payAsYouGo']);
+      expect(wireNames, ['free', 'in plan', 'pay as you go', 'benefit card']);
+      expect(wireNames.toSet(), hasLength(LlmModelBillingType.values.length));
     });
 
-    test('tryParse 往返一致，未知值返回 null', () {
+    test('tryParse 往返一致，忽略首尾空白与大小写，未知值返回 null', () {
       for (final type in LlmModelBillingType.values) {
         expect(LlmModelBillingType.tryParse(type.wireName), type);
       }
+      expect(LlmModelBillingType.tryParse(' Pay As You Go '), LlmModelBillingType.payAsYouGo);
       expect(LlmModelBillingType.tryParse(null), isNull);
       expect(LlmModelBillingType.tryParse(''), isNull);
       expect(LlmModelBillingType.tryParse('subscription'), isNull);
+      // The wire names of the earlier gateway are not the server's, so they are unknown now.
+      expect(LlmModelBillingType.tryParse('plan'), isNull);
+      expect(LlmModelBillingType.tryParse('payAsYouGo'), isNull);
+    });
+
+    test('defaultOrderOf 依次为 free、in plan、pay as you go、未知、benefit card', () {
+      final types = <LlmModelBillingType?>[
+        LlmModelBillingType.benefitCard,
+        null,
+        LlmModelBillingType.payAsYouGo,
+        LlmModelBillingType.inPlan,
+        LlmModelBillingType.free,
+      ]..sort((a, b) => LlmModelBillingType.defaultOrderOf(a).compareTo(LlmModelBillingType.defaultOrderOf(b)));
+
+      expect(types, [
+        LlmModelBillingType.free,
+        LlmModelBillingType.inPlan,
+        LlmModelBillingType.payAsYouGo,
+        null,
+        LlmModelBillingType.benefitCard,
+      ]);
+    });
+  });
+
+  group('sortByBillingType', () {
+    (String, LlmModelBillingType?) item(String id, LlmModelBillingType? type) => (id, type);
+    List<String> ids(List<(String, LlmModelBillingType?)> items) => [for (final i in items) i.$1];
+
+    test('orders free, in plan, pay as you go, unknown and benefit card models', () {
+      final sorted = sortByBillingType([
+        item('card', LlmModelBillingType.benefitCard),
+        item('payg', LlmModelBillingType.payAsYouGo),
+        item('unknown', null),
+        item('free', LlmModelBillingType.free),
+        item('plan', LlmModelBillingType.inPlan),
+      ], (i) => i.$2);
+
+      expect(ids(sorted), ['free', 'plan', 'payg', 'unknown', 'card']);
+    });
+
+    test('is stable: the same billing type keeps the given order', () {
+      final sorted = sortByBillingType([
+        item('payg-2', LlmModelBillingType.payAsYouGo),
+        item('free-2', LlmModelBillingType.free),
+        item('payg-1', LlmModelBillingType.payAsYouGo),
+        item('free-1', LlmModelBillingType.free),
+        item('plan-b', LlmModelBillingType.inPlan),
+        item('plan-a', LlmModelBillingType.inPlan),
+      ], (i) => i.$2);
+
+      expect(ids(sorted), ['free-2', 'free-1', 'plan-b', 'plan-a', 'payg-2', 'payg-1']);
+    });
+
+    test('keeps a list without any billing type as it is', () {
+      final input = [for (var i = 20; i > 0; i--) item('m$i', null)];
+
+      expect(ids(sortByBillingType(input, (i) => i.$2)), ids(input));
+    });
+
+    test('keeps the order of many equal items (not just small lists)', () {
+      final input = [
+        for (var i = 0; i < 100; i++) item('m$i', i.isEven ? LlmModelBillingType.free : LlmModelBillingType.inPlan),
+      ];
+
+      final sorted = ids(sortByBillingType(input, (i) => i.$2));
+
+      expect(sorted, [
+        for (var i = 0; i < 100; i += 2) 'm$i',
+        for (var i = 1; i < 100; i += 2) 'm$i',
+      ]);
+    });
+
+    test('returns a new list and leaves the input untouched', () {
+      final input = [
+        item('payg', LlmModelBillingType.payAsYouGo),
+        item('free', LlmModelBillingType.free),
+      ];
+
+      final sorted = sortByBillingType(input, (i) => i.$2);
+
+      expect(ids(input), ['payg', 'free']);
+      expect(identical(sorted, input), isFalse);
+      expect(sortByBillingType(const <(String, LlmModelBillingType?)>[], (i) => i.$2), isEmpty);
     });
   });
 

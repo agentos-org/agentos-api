@@ -148,9 +148,8 @@ class ModelKitController {
           if (model.appBundleId != null) 'appBundleId': model.appBundleId,
           if (model.isAppModel && (model.appName ?? '').isNotEmpty)
             'appName': model.appName,
-          // Benefit card models stay `platform`; the flat fields tell which card they belong to.
-          ...model.benefitCardJson,
-          // Only system models that are not benefit card models carry `billingType`.
+          // Only system models carry the server's billing fields (`billingType`, `cardName`, `planNameZh`,
+          // `planNameEn`); a benefit card model stays `platform` and `cardName` tells which card it belongs to.
           ...model.billingJson,
         });
       }

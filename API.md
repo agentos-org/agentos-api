@@ -1840,10 +1840,10 @@ kernel default LLM configuration.
 | `isAppModel` | `boolean` | No | Present and `true` when the model was registered by a third-party app via the App Model Registration API. |
 | `appBundleId` | `string` | No | Bundle ID of the third-party app that registered this model. Only present for app-registered models. |
 | `appName` | `string` | No | Human-readable name of the app that registered this model, for grouping in model pickers. Only present for app-registered models (`source` = `app`); falls back to `appBundleId` when the app did not provide a name. |
-| `isBenefitCard` | `boolean` | No | Present and `true` when the model is served through one of the user's benefit cards. A benefit card model is still a platform model: `source` stays `platform`. See [Benefit Card Models](#benefit-card-models). |
-| `benefitCardId` | `string` | No | ID of the benefit card the model belongs to. Only present for benefit card models. |
-| `benefitCardName` | `string` | No | Display name of the benefit card, for grouping in model pickers. Only present for benefit card models. |
-| `billingType` | `string` | No | How a system model is billed: `free`, `plan` or `payAsYouGo`. Only present for platform models that are not benefit card models, and only when the gateway knows it. See [Billing Type](#billing-type). |
+| `billingType` | `string` | No | How a system model is billed, with the same values as the AgentOS server's model list: `free`, `in plan`, `pay as you go` or `benefit card`. Only present for platform models, and only when the gateway knows it. See [Billing Type](#billing-type). |
+| `cardName` | `string` | No | Name of the benefit card that serves the model. It identifies the card, for grouping in model pickers. Only present when `billingType` is `benefit card`. |
+| `planNameZh` | `string` | No | Chinese name of the subscription plan that includes the model. Only present when `billingType` is `free` or `in plan`. |
+| `planNameEn` | `string` | No | English name of the subscription plan that includes the model. Only present when `billingType` is `free` or `in plan`. |
 
 #### Model Source
 
@@ -1867,11 +1867,21 @@ Suggested labels for model pickers (same wording as the AgentOS desktop model
 manager): `local` → "Local Models", `platform` → "Platform Models", `custom` →
 "Custom Models", `app` → "App · {appName}" (one group per app).
 
-#### Benefit Card Models
+#### Billing Type
 
-Models served through a benefit card the user owns are platform models, so their
-`source` is `platform`. They carry three extra flat fields, in the same way app
-models carry `isAppModel` / `appBundleId` / `appName`:
+System models (`source` = `platform`) carry the billing fields of the AgentOS server's model list
+(`GET /modelkit/system/models`), with the same names and values. `billingType` says how a call to the model is paid:
+
+| `billingType` | Meaning | Extra fields |
+| --- | --- | --- |
+| `free` | Served by the free plan, which every account without a subscription is on. | `planNameZh`, `planNameEn` |
+| `in plan` | Included in the user's paid subscription plan. | `planNameZh`, `planNameEn` |
+| `pay as you go` | Billed to the account balance by actual usage. | none |
+| `benefit card` | Served through a benefit card the user owns. | `cardName` |
+
+Within the platform models, `GET /modelkit/models` lists the system models in this default order: `free`, `in plan`,
+`pay as you go`, then the models whose billing type is unknown, and the `benefit card` models last. Models of the same
+type keep the order of the AgentOS server. Without billing (an open-source server) the server order is kept as it is.
 
 ```json
 {
@@ -1879,42 +1889,20 @@ models carry `isAppModel` / `appBundleId` / `appName`:
   "name": "deepseek-v4-flash",
   "alias": "deepseek-v4-flash",
   "source": "platform",
-  "isBenefitCard": true,
-  "benefitCardId": "card-1",
-  "benefitCardName": "Pro card"
+  "billingType": "benefit card",
+  "cardName": "Pro card"
 }
 ```
 
-`name` and `alias` are the plain model values, so the same model can be listed
-several times: once for the plan or pay-as-you-go and once per benefit card that
-includes it. Tell the entries apart with `isBenefitCard` / `benefitCardId`, and
-call a specific one with its `id` (see [Model IDs and Addressing](#model-ids-and-addressing)).
-Suggested label for model pickers: `isBenefitCard` → "Benefit card · {benefitCardName}"
-(one group per card). The fields are omitted for every other model.
+A benefit card model is still a platform model, so its `source` stays `platform` and `name` / `alias` are the plain model
+values. The same model can be listed several times (once for the plan or pay-as-you-go and once per benefit card that
+includes it): tell the entries apart with `billingType` / `cardName`, and call a specific one with its `id` (see
+[Model IDs and Addressing](#model-ids-and-addressing)). `cardName` is the only identifier of a card: group card models by
+it. Suggested label for model pickers: `billingType` = `benefit card` → "Benefit card · {cardName}" (one group per card).
 
-#### Billing Type
-
-System models (`source` = `platform`) that are **not** benefit card models carry a
-`billingType` that says how a call to them is paid:
-
-| `billingType` | Meaning |
-| --- | --- |
-| `free` | Served by the free plan, which every account without a subscription is on. |
-| `plan` | Included in the user's paid subscription plan. |
-| `payAsYouGo` | Billed to the account balance by actual usage. |
-
-```json
-{
-  "id": "subscription:6f78dcce6717",
-  "name": "deepseek-v4-flash",
-  "source": "platform",
-  "billingType": "payAsYouGo"
-}
-```
-
-Benefit card models never carry it (they are billed through their card), and neither do local, custom
-and app models. The field is also omitted when the gateway cannot tell, for example on a server without billing.
-Suggested badges for model pickers: a small mark per type ("Free", "Plan", "Pay as you go").
+Local, custom and app models never carry the billing fields. The fields are also omitted when the gateway cannot tell,
+for example when the platform server has no billing. Suggested badges for model pickers: a small mark per type
+("Free", "In plan", "Pay as you go"); a plan name can go into a tooltip.
 
 #### Model IDs and Addressing
 

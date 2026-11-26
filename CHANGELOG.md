@@ -5,14 +5,17 @@
   kernel bootstrap helpers. `GET /ready` no longer reports `embeddingsReady`.
 - Require `agentos_kernel` 0.3.0. Embedding models stay available through `/modelkit/embedding/*`, app model
   registration (`task=embedding`), platform models and custom remote models.
-- `GET /modelkit/models` entries of system models (`source` = `platform`) that are not benefit card models now carry
-  `billingType` (`free`, `plan` or `payAsYouGo`), omitted when unknown and for every other model (benefit card, local,
-  custom and app models). `LlmModelInfo` gained the `billingType` field (`LlmModelBillingType`) and `billingJson`.
-- `GET /modelkit/models` entries of models served through a benefit card now carry the flat fields
-  `isBenefitCard`, `benefitCardId` and `benefitCardName` (omitted for other models), like the app model fields.
-  Their `source` stays `platform` and `name` / `alias` are unchanged, so tell same-named models apart by these
-  fields or call them by `id`. `LlmModelInfo` gained the matching `isBenefitCard`, `benefitCardId` and
-  `benefitCardName` constructor fields.
+- `GET /modelkit/models` entries of system models (`source` = `platform`) now carry the billing fields of the AgentOS
+  server's model list, with the same names and values: `billingType` (`free`, `in plan`, `pay as you go` or
+  `benefit card`), `cardName` (the benefit card, only for `benefit card`; it is the only identifier of a card) and
+  `planNameZh` / `planNameEn` (the plan, only for `free` and `in plan`). The fields are omitted when unknown and for
+  local, custom and app models. A benefit card model keeps `source` = `platform` and its plain `name` / `alias`, so
+  tell same-named models apart by `billingType` / `cardName` or call them by `id`. `LlmModelInfo` gained the
+  `billingType` (`LlmModelBillingType`), `cardName`, `planNameZh` and `planNameEn` fields and `billingJson`.
+  `LlmModelBillingType` is `free`, `inPlan`, `payAsYouGo` and `benefitCard`.
+- System models are listed in a default billing order: `free`, `in plan`, `pay as you go`, then models of unknown
+  billing type, with `benefit card` models last; models of one type keep their order. The runtime sorts them when it
+  builds the model list, and `sortByBillingType` / `LlmModelBillingType.defaultOrderOf` expose the same rule.
 - ModelKit chat now relays the Anthropic Messages (`/modelkit/chat/v1/messages`,
   `/messages/count_tokens`) and OpenAI Responses (`/modelkit/chat/v1/responses`)
   APIs in addition to Chat Completions. The protocol is selected by request

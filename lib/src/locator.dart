@@ -102,29 +102,68 @@ enum LlmModelSource {
 
 /// How a platform (system) model is billed, as exposed in the `billingType` field.
 ///
-/// - [free]: served by the free plan every account without a subscription is on;
-/// - [plan]: included in the user's paid subscription plan;
-/// - [payAsYouGo]: billed to the account balance by actual usage.
+/// The wire values are the ones the AgentOS server reports for `GET /modelkit/system/models`:
 ///
-/// Benefit card models and models that are not platform models have no billing type.
+/// - [free]: served by the free plan every account without a subscription is on;
+/// - [inPlan]: included in the user's paid subscription plan;
+/// - [payAsYouGo]: billed to the account balance by actual usage;
+/// - [benefitCard]: served through one of the user's benefit cards (see [LlmModelInfo.cardName]).
+///
+/// Models that are not platform models have no billing type.
 enum LlmModelBillingType {
   free('free'),
-  plan('plan'),
-  payAsYouGo('payAsYouGo');
+  inPlan('in plan'),
+  payAsYouGo('pay as you go'),
+  benefitCard('benefit card');
 
   const LlmModelBillingType(this.wireName);
 
-  /// The wire value sent outward (`free` / `plan` / `payAsYouGo`).
+  /// The wire value sent outward (`free` / `in plan` / `pay as you go` / `benefit card`).
   final String wireName;
 
-  /// Parse by wire value; returns null when unknown or empty.
+  /// Parse by wire value (trimmed, case-insensitive); returns null when unknown or empty.
   static LlmModelBillingType? tryParse(String? value) {
     if (value == null) return null;
+    final normalized = value.trim().toLowerCase();
     for (final type in LlmModelBillingType.values) {
-      if (type.wireName == value) return type;
+      if (type.wireName == normalized) return type;
     }
     return null;
   }
+
+  /// Position of [type] in the default order of system models: `free`, `in plan`, `pay as you go`, then the
+  /// models whose billing type is unknown (null), and the `benefit card` models last.
+  static int defaultOrderOf(LlmModelBillingType? type) => switch (type) {
+    LlmModelBillingType.free => 0,
+    LlmModelBillingType.inPlan => 1,
+    LlmModelBillingType.payAsYouGo => 2,
+    null => 3,
+    LlmModelBillingType.benefitCard => 4,
+  };
+}
+
+/// Returns [items] as a new list in the default billing order (see [LlmModelBillingType.defaultOrderOf]).
+///
+/// The sort is stable: items with the same billing type keep their relative order, so a list without any billing
+/// type (an open-source server) comes back unchanged. [items] itself is not modified.
+List<T> sortByBillingType<T>(
+  Iterable<T> items,
+  LlmModelBillingType? Function(T item) billingTypeOf,
+) {
+  final decorated = <({int order, int index, T item})>[];
+  var index = 0;
+  for (final item in items) {
+    decorated.add((
+      order: LlmModelBillingType.defaultOrderOf(billingTypeOf(item)),
+      index: index++,
+      item: item,
+    ));
+  }
+  decorated.sort((a, b) {
+    final byOrder = a.order.compareTo(b.order);
+    return byOrder != 0 ? byOrder : a.index.compareTo(b.index);
+  });
+  return [for (final entry in decorated) entry.item];
 }
 
 /// Whether a model with the given [task] (or, when absent, legacy [type]) is a
@@ -232,25 +271,23 @@ class LlmModelInfo {
   /// [appBundleId].
   final String? appName;
 
-  /// Whether this model is served through one of the user's benefit cards.
+  /// How this system model is billed (free / in plan / pay as you go / benefit card). Null when unknown.
   ///
-  /// Only a flag on top of the classification: a benefit card model is a platform model, so [source] stays
-  /// [LlmModelSource.platform]. Its name and alias are the plain model values, so use [benefitCardId] /
-  /// [benefitCardName] (or the model [id]) to tell it apart from a same-named model of another card or of the plan.
-  final bool isBenefitCard;
-
-  /// ID of the benefit card this model belongs to. Null for models that are not benefit card models.
-  final String? benefitCardId;
-
-  /// Display name of the benefit card this model belongs to (for grouping/labelling in model pickers).
-  /// Null for models that are not benefit card models, or when the locator cannot provide one.
-  final String? benefitCardName;
-
-  /// How this system model is billed (free / in plan / pay as you go). Null when unknown.
-  ///
-  /// Only meaningful for platform models that are not benefit card models; it is never exposed for any other
-  /// model (see [billingJson]).
+  /// A benefit card model is still a platform model, so [source] stays [LlmModelSource.platform] and its name and
+  /// alias are the plain model values; [billingType] is [LlmModelBillingType.benefitCard] and [cardName] tells the
+  /// card. It is never exposed for a model that is not a platform model (see [billingJson]).
   final LlmModelBillingType? billingType;
+
+  /// Name of the benefit card this model is served through; it identifies the card (for grouping/labelling in
+  /// model pickers). Only meaningful when [billingType] is [LlmModelBillingType.benefitCard]; null otherwise.
+  final String? cardName;
+
+  /// Chinese name of the subscription plan this model is included in. Only meaningful when [billingType] is
+  /// [LlmModelBillingType.free] or [LlmModelBillingType.inPlan]; null otherwise.
+  final String? planNameZh;
+
+  /// English name of the subscription plan this model is included in; same conventions as [planNameZh].
+  final String? planNameEn;
 
   /// Task-oriented identifier (`chat` / `embedding` / `asr` / `tts`).
   ///
@@ -315,10 +352,10 @@ class LlmModelInfo {
     this.isAppModel = false,
     this.appBundleId,
     this.appName,
-    this.isBenefitCard = false,
-    this.benefitCardId,
-    this.benefitCardName,
     this.billingType,
+    this.cardName,
+    this.planNameZh,
+    this.planNameEn,
     this.task,
     this.inputModalities = const [],
     this.outputModalities = const [],
@@ -345,26 +382,20 @@ class LlmModelInfo {
     return LlmModelSource.platform;
   }
 
-  /// The benefit card fields as they go on the wire, flat like the app model fields; empty for other models.
+  /// The billing fields as they go on the wire, flat like the app model fields, with the same names and values as
+  /// the server's model list: `billingType`, `cardName`, `planNameZh` and `planNameEn`.
   ///
-  /// `isBenefitCard` is only present (and `true`) for benefit card models, and the card id / name are only present
-  /// when known and non-empty.
-  Map<String, dynamic> get benefitCardJson => {
-    if (isBenefitCard) 'isBenefitCard': true,
-    if (isBenefitCard && (benefitCardId ?? '').isNotEmpty)
-      'benefitCardId': benefitCardId,
-    if (isBenefitCard && (benefitCardName ?? '').isNotEmpty)
-      'benefitCardName': benefitCardName,
-  };
-
-  /// The billing type as it goes on the wire; empty unless this is a system model that is not a benefit card model.
-  ///
-  /// Benefit card models are billed through their card, so they never carry `billingType`, and neither do local,
-  /// custom or app models.
-  Map<String, dynamic> get billingJson => {
-    if (source == LlmModelSource.platform && !isBenefitCard && billingType != null)
-      'billingType': billingType!.wireName,
-  };
+  /// Only system (platform) models carry them, and only the ones that are known and non-empty; local, custom and
+  /// app models never do.
+  Map<String, dynamic> get billingJson {
+    if (source != LlmModelSource.platform) return const {};
+    return {
+      if (billingType != null) 'billingType': billingType!.wireName,
+      if ((cardName ?? '').isNotEmpty) 'cardName': cardName,
+      if ((planNameZh ?? '').isNotEmpty) 'planNameZh': planNameZh,
+      if ((planNameEn ?? '').isNotEmpty) 'planNameEn': planNameEn,
+    };
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -389,7 +420,6 @@ class LlmModelInfo {
     if (isAppModel) 'isAppModel': true,
     if (appBundleId != null) 'appBundleId': appBundleId,
     if (appName != null && appName!.isNotEmpty) 'appName': appName,
-    ...benefitCardJson,
     ...billingJson,
     'source': source.wireName,
     if (task != null) 'task': task,
