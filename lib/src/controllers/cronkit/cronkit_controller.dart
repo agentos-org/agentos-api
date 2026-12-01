@@ -7,6 +7,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../../config.dart';
 import '../../locator.dart';
+import '../../services/modelkit/custom_model_endpoint.dart';
 import '../../middleware.dart';
 import '../../models/cronkit/cronkit_models.dart';
 import '../../services/appkit/appkit_service.dart';
@@ -16,6 +17,7 @@ import '../../services/modelkit/model_resolver.dart';
 class CronKitController {
   CronKitController({
     required Future<KernelService?> kernelFuture,
+    this.gatewayPort = ApiConfig.defaultPort,
     required AppKitService appKitService,
     required AgentOSServiceLocator serviceLocator,
     required CronKitModelRefStore modelRefStore,
@@ -29,6 +31,7 @@ class CronKitController {
   final Future<KernelService?> _kernelFuture;
   final AppKitService _appKitService;
   final AgentOSServiceLocator _serviceLocator;
+  final int gatewayPort;
   final CronKitModelRefStore _modelRefStore;
   final String? _liteAgentBaseUrl;
 
@@ -636,17 +639,25 @@ class CronKitController {
       requestLogger.warning('CronKit model resolution: $warning');
     }
     final matched = resolution.model;
-    if (matched == null) {
+    if (matched == null || matched.isMediaGeneration) {
       return null;
     }
-    final baseUrl = await _resolveModelBaseUrl(matched);
+    final endpoint = matched.agentEndpoint;
+    if ((matched.isAppModel || matched.endpointProtocol != null) &&
+        endpoint == null)
+      return null;
+    final baseUrl =
+        endpoint?.agentBaseUrl(gatewayPort) ??
+        await _resolveModelBaseUrl(matched);
     if (baseUrl == null || baseUrl.isEmpty) {
       return null;
     }
     return LLMConfig(
       baseUrl: baseUrl,
-      apiKey: matched.apiKey ?? '',
-      model: matched.name,
+      provider: endpoint == null ? null : 'lite_oneapi',
+      adapter: endpoint?.agentAdapter,
+      apiKey: endpoint != null ? '' : matched.apiKey ?? '',
+      model: endpoint != null ? matched.id : matched.name,
       contextWindowSize: matched.contextWindowSize,
     );
   }

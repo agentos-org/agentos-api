@@ -52,6 +52,7 @@ Handler createGatewayHandler({
   bool enableLogging = true,
   bool enableCors = true,
   int gatewayPort = ApiConfig.defaultPort,
+  String? modelJobDirectory,
   OpenToolProvisioner? openToolProvisioner,
   OpenToolAvailabilityTracker? openToolAvailabilityTracker,
   void Function(AuthKitService authKitService)? onAuthKitReady,
@@ -70,6 +71,7 @@ Handler createGatewayHandler({
     kernelFuture: kernelFuture,
     liteAgentSdk: liteAgentSdk,
     gatewayPort: gatewayPort,
+    modelJobDirectory: modelJobDirectory,
     openToolProvisioner: openToolProvisioner,
     openToolAvailabilityTracker: openToolAvailabilityTracker,
     onAuthKitReady: onAuthKitReady,
@@ -115,6 +117,7 @@ Router createGatewayRouter({
   required Future<KernelService?> kernelFuture,
   required LiteAgentSDK liteAgentSdk,
   int gatewayPort = ApiConfig.defaultPort,
+  String? modelJobDirectory,
   OpenToolProvisioner? openToolProvisioner,
   OpenToolAvailabilityTracker? openToolAvailabilityTracker,
   void Function(AuthKitService authKitService)? onAuthKitReady,
@@ -149,6 +152,7 @@ Router createGatewayRouter({
 
   // AgentKit API (LiteAgent SDK, requires Token)
   final agentKitController = AgentKitController(
+    gatewayPort: gatewayPort,
     sdk: liteAgentSdk,
     appKitService: appKitService,
     kernelFuture: kernelFuture,
@@ -191,6 +195,7 @@ Router createGatewayRouter({
   // CronKit API (cron task management, requires Token)
   final cronKitModelRefStore = HiveCronKitModelRefStore();
   final cronKitController = CronKitController(
+    gatewayPort: gatewayPort,
     kernelFuture: kernelFuture,
     appKitService: appKitService,
     serviceLocator: serviceLocator,
@@ -240,6 +245,7 @@ Router createGatewayRouter({
     kernelFuture: kernelFuture,
   );
   final modelKitController = ModelKitController(
+    modelJobDirectory: modelJobDirectory,
     kernelFuture: kernelFuture,
     client: modelClient,
     appKitService: appKitService,

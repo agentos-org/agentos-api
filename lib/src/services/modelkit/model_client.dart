@@ -10,6 +10,8 @@ import '../../config.dart';
 import '../../locator.dart';
 import '../../middleware.dart';
 import 'model_protocol.dart';
+import 'custom_model_endpoint.dart';
+import 'registered_model_relay.dart';
 import 'model_resolver.dart';
 import 'protocol_endpoint_resolver.dart';
 import 'sse_normalizer.dart';
@@ -52,10 +54,24 @@ enum ModelTask {
   /// Decision models answer by scoring caller-provided options and never
   /// generate text, so they are kept apart from [chat] and [embedding].
   decision,
+
+  /// Image generation.
+  image,
+
+  /// Video generation.
+  video,
+
+  /// Music generation.
+  music,
 }
 
 /// Convenience helpers on [ModelTask].
 extension ModelTaskX on ModelTask {
+  bool get isMediaGeneration =>
+      this == ModelTask.image ||
+      this == ModelTask.video ||
+      this == ModelTask.music;
+
   /// Canonical service identifier used with `AgentOSServiceLocator`.
   String get serviceKey {
     switch (this) {
@@ -69,24 +85,15 @@ extension ModelTaskX on ModelTask {
         return ApiConfig.serviceLlmTts;
       case ModelTask.decision:
         return ApiConfig.serviceLlmDecision;
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
+        throw UnsupportedError('$name has no ModelKit service');
     }
   }
 
   /// Wire identifier used in routing tables and request bodies.
-  String get wireName {
-    switch (this) {
-      case ModelTask.chat:
-        return 'chat';
-      case ModelTask.embedding:
-        return 'embedding';
-      case ModelTask.asr:
-        return 'asr';
-      case ModelTask.tts:
-        return 'tts';
-      case ModelTask.decision:
-        return 'decision';
-    }
-  }
+  String get wireName => name;
 
   /// Default upstream endpoint when the caller hits the task root.
   String get defaultEndpoint {
@@ -101,6 +108,10 @@ extension ModelTaskX on ModelTask {
         return '/audio/speech';
       case ModelTask.decision:
         return '/systemone';
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
+        throw UnsupportedError('$name has no ModelKit inference endpoint');
     }
   }
 
@@ -117,6 +128,12 @@ extension ModelTaskX on ModelTask {
         return 'Text-to-Speech';
       case ModelTask.decision:
         return 'Decision';
+      case ModelTask.image:
+        return 'Image Generation';
+      case ModelTask.video:
+        return 'Video Generation';
+      case ModelTask.music:
+        return 'Music Generation';
     }
   }
 }
@@ -159,6 +176,11 @@ class ModelClient {
     List<int>? body,
     bool streamResponse = false,
   }) async {
+    if (task.isMediaGeneration) {
+      throw UnsupportedError(
+        '${task.wireName} has no ModelKit inference endpoint',
+      );
+    }
     final requestId = uniqueId();
     final stopwatch = Stopwatch()..start();
     final requestStartTime = DateTime.now();
@@ -170,8 +192,24 @@ class ModelClient {
         ? detectModelProtocol(path)
         : ModelProtocol.chatCompletions;
 
-    var modelIdentifier = _extractModelName(body);
-    var baseUrl = _extractBaseUrl(body);
+    ModelMultipart? multipart;
+    try {
+      multipart = await ModelMultipart.parse(headers?['content-type'], body);
+    } on Exception {
+      return _gatewayErrorResponse(
+        task: task,
+        protocol: protocol,
+        statusCode: 400,
+        type: 'invalid_request_error',
+        code: 'invalid_multipart',
+        message: 'Invalid multipart form.',
+      );
+    }
+    var modelIdentifier =
+        multipart?.model ??
+        (multipart == null ? _extractModelName(body) : null) ??
+        queryParameters?['model'];
+    var baseUrl = multipart == null ? _extractBaseUrl(body) : null;
 
     final kernel = await _kernelFuture;
     LlmMetrics? metrics;
@@ -192,15 +230,83 @@ class ModelClient {
         ? await _resolveModel(modelIdentifier)
         : null;
 
+    if (resolvedModel == null &&
+        modelIdentifier != null &&
+        _matchesRegisteredAppModel(modelIdentifier)) {
+      return _gatewayErrorResponse(
+        task: task,
+        protocol: protocol,
+        statusCode: 503,
+        message: 'App model "$modelIdentifier" is unavailable',
+        type: 'server_error',
+        code: 'service_unavailable',
+      );
+    }
+    RegisteredModelRelay? registered;
+    if (resolvedModel != null &&
+        (resolvedModel.hasDeclaredEndpoint || resolvedModel.isAppModel)) {
+      final endpoint = CustomModelEndpoint.parse(
+        resolvedModel.endpointProtocol,
+      );
+      if (endpoint == null ||
+          endpoint.task != resolvedModel.task ||
+          !endpoint.accepts(task.name, path)) {
+        return _gatewayErrorResponse(
+          task: task,
+          protocol: protocol,
+          statusCode: 400,
+          message: endpoint == null
+              ? 'Model "${resolvedModel.id}" has no supported endpoint protocol.'
+              : 'Model "${resolvedModel.id}" requires ${endpoint.gatewayPath}.',
+          type: 'invalid_request_error',
+          code: 'unsupported_protocol',
+        );
+      }
+      try {
+        registered = await RegisteredModelRelay.prepare(
+          model: resolvedModel,
+          endpoint: endpoint,
+          method: method,
+          path: path,
+          headers: headers ?? const {},
+          query: {...?queryParameters}..remove('model'),
+          body: body,
+          multipart: multipart,
+          stream: streamResponse,
+        );
+      } on Exception catch (e) {
+        return _gatewayErrorResponse(
+          task: task,
+          protocol: protocol,
+          statusCode: 400,
+          message: e.toString(),
+          type: 'invalid_request_error',
+          code: 'invalid_request',
+        );
+      }
+    }
+    if (resolvedModel?.isMediaGeneration == true) {
+      return _gatewayErrorResponse(
+        task: task,
+        protocol: protocol,
+        statusCode: 400,
+        message: 'This model has no ModelKit inference endpoint',
+        type: 'invalid_request_error',
+        code: 'unsupported_model',
+      );
+    }
+
     final modelName = resolvedModel?.name ?? modelIdentifier;
-    var requestBody = _rewriteRequestBodyModel(
-      body,
-      resolvedModel: resolvedModel,
-      upstreamModel: modelName,
-    );
+    var requestBody = registered != null
+        ? registered.body
+        : _rewriteRequestBodyModel(
+            body,
+            resolvedModel: resolvedModel,
+            upstreamModel: modelName,
+          );
     // The compatibility shims below rewrite Chat Completions `messages`; the
     // Responses and Messages schemas are forwarded untouched.
-    if (protocol == ModelProtocol.chatCompletions) {
+    if (registered == null && protocol == ModelProtocol.chatCompletions) {
       requestBody = _injectReasoningContentPlaceholder(
         requestBody,
         task: task,
@@ -229,7 +335,11 @@ class ModelClient {
     final ProtocolRoute protocolRoute;
     String? remoteApiKey;
 
-    if (resolvedModel != null && resolvedModel.isRemote) {
+    if (registered != null) {
+      isRemoteRoute = true;
+      protocolRoute = const ProtocolRoute();
+      uri = registered.uri;
+    } else if (resolvedModel != null && resolvedModel.isRemote) {
       isRemoteRoute = true;
       final remoteBaseUri = Uri.parse(resolvedModel.baseUrl!);
       protocolRoute = resolveProtocolRoute(
@@ -320,21 +430,26 @@ class ModelClient {
       // On remote routes the gateway owns the credentials. Non-chat protocols
       // also drop the client's API-key style headers (Anthropic SDKs always
       // send a placeholder `x-api-key`) so they never reach a third party.
-      _applyRequestHeaders(
-        request,
-        headers,
-        stripAuth: isRemoteRoute,
-        stripApiKeyHeaders:
-            isRemoteRoute && protocol != ModelProtocol.chatCompletions,
-      );
-      if (isRemoteRoute) {
-        _applyRemoteCredentials(
+      if (registered != null) {
+        request.followRedirects = false;
+        registered.headers.forEach(request.headers.set);
+      } else {
+        _applyRequestHeaders(
           request,
-          apiKey: remoteApiKey,
-          route: protocolRoute,
-          protocol: protocol,
-          inboundHeaders: headers,
+          headers,
+          stripAuth: isRemoteRoute,
+          stripApiKeyHeaders:
+              isRemoteRoute && protocol != ModelProtocol.chatCompletions,
         );
+        if (isRemoteRoute) {
+          _applyRemoteCredentials(
+            request,
+            apiKey: remoteApiKey,
+            route: protocolRoute,
+            protocol: protocol,
+            inboundHeaders: headers,
+          );
+        }
       }
       if (requestBody != null && requestBody.isNotEmpty) {
         request.add(requestBody);
@@ -342,6 +457,13 @@ class ModelClient {
       final response = await request.close();
       final responseHeaders = _sanitizeResponseHeaders(response.headers);
 
+      final responseStream = registered == null
+          ? response
+          : await registered.adaptResponse(
+              response.statusCode,
+              responseHeaders,
+              response,
+            );
       if (response.statusCode >= 400 && streamResponse) {
         requestLogger.warning(
           'Model proxy upstream error: '
@@ -353,7 +475,10 @@ class ModelClient {
           'stream=true',
         );
 
-        final errorBytes = await response.fold<List<int>>(<int>[], (buf, data) {
+        final errorBytes = await responseStream.fold<List<int>>(<int>[], (
+          buf,
+          data,
+        ) {
           buf.addAll(data);
           return buf;
         });
@@ -387,8 +512,10 @@ class ModelClient {
         // SDKs and must not be re-framed as Chat Completions chunks.
         final Stream<List<int>> upstream =
             task == ModelTask.chat && protocol == ModelProtocol.chatCompletions
-            ? normalizeChatSseStream(response)
-            : response;
+            ? (registered == null
+                  ? normalizeChatSseStream(responseStream)
+                  : responseStream)
+            : responseStream;
         final monitoredStream = _createMonitoredStream(
           metrics: metrics,
           protocol: protocol,
@@ -404,7 +531,10 @@ class ModelClient {
         );
       }
 
-      final bytes = await response.fold<List<int>>(<int>[], (buffer, data) {
+      final bytes = await responseStream.fold<List<int>>(<int>[], (
+        buffer,
+        data,
+      ) {
         buffer.addAll(data);
         return buffer;
       });
@@ -589,13 +719,36 @@ class ModelClient {
   /// distinct identifiers cannot grow it without limit.
   static const int _maxLoggedResolutionWarnings = 256;
 
+  bool _matchesRegisteredAppModel(String identifier) {
+    final locator = _serviceLocator;
+    if (locator is! AppModelStore) return false;
+    final candidates = modelIdentifierCandidates(identifier);
+    return (locator as AppModelStore).appModels.any(
+      (model) =>
+          candidates.contains(model.id) ||
+          candidates.contains(model.name) ||
+          (model.alias.isNotEmpty && candidates.contains(model.alias)),
+    );
+  }
+
   Future<LlmModelInfo?> _resolveModel(String identifier) async {
     final models = await _serviceLocator.getLlmModelList();
     // Layered resolution (see [resolveModelIdentifier]): exact id first, then
     // first-party alias / name, then app models, so an app-registered id /
     // alias / name can never override a first-party model. The chat model list
     // exposes ids shaped like `alias (name)`, which the resolver also accepts.
-    final resolution = resolveModelIdentifier(models, identifier);
+    var resolution = resolveModelIdentifier(models, identifier);
+    final matched = resolution.model;
+    if (matched != null &&
+        matched.isMediaGeneration &&
+        matched.id != identifier) {
+      // Keep inference models addressable when a media registration reuses their name.
+      final inferenceMatch = resolveModelIdentifier(
+        models.where((model) => !model.isMediaGeneration).toList(),
+        identifier,
+      );
+      if (inferenceMatch.found) resolution = inferenceMatch;
+    }
     for (final warning in resolution.warnings) {
       if (_loggedResolutionWarnings.length >= _maxLoggedResolutionWarnings) {
         _loggedResolutionWarnings.clear();

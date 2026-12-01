@@ -1,0 +1,148 @@
+import 'package:lite_oneapi/lite_oneapi.dart' as lite;
+
+import '../../config.dart';
+import '../../locator.dart';
+
+/// The declared input protocol and the Lite OneAPI adapter are independent.
+/// Persist the canonical path so model records remain portable across releases.
+enum CustomModelEndpoint {
+  chat('chat', 'OpenAI Chat Completions', '/v1/chat/completions'),
+  responses('chat', 'OpenAI Responses', '/v1/responses'),
+  messages('chat', 'Anthropic Messages', '/v1/messages'),
+  transcriptions(
+    'asr',
+    'OpenAI Audio Transcriptions',
+    '/v1/audio/transcriptions',
+  ),
+  speech('tts', 'OpenAI Audio Speech', '/v1/audio/speech'),
+  systemone('decision', 'Jev System One', '/v1/systemone'),
+  decisions('decision', 'OpenAI Decisions', '/v1/decisions'),
+  images('image', 'OpenRouter Images', '/api/v1/images'),
+  videos('video', 'OpenRouter Videos', '/api/v1/videos'),
+  music('music', 'LiteVar OpenMusic', '/v1/music'),
+  embeddings('embedding', 'OpenAI Embeddings', '/v1/embeddings');
+
+  const CustomModelEndpoint(this.task, this.label, this.path);
+  final String task;
+  final String label;
+  final String path;
+
+  static CustomModelEndpoint? parse(String? path) =>
+      values.where((entry) => entry.path == path).firstOrNull;
+
+  bool get isMedia => this == images || this == videos || this == music;
+
+  // The published package exposes its three text registries. Its media
+  // registries are private in 0.4.0 and are checked by the gateway constructors.
+  List<String> get vendors => switch (this) {
+    chat => ['openai_compatible', ...lite.channelAdapterMapper.keys],
+    responses => lite.responsesAdapterMapper.keys.toList(),
+    messages => lite.messagesAdapterMapper.keys.toList(),
+    images => const [
+      'doubao',
+      'qwen',
+      'agnes',
+      'kling',
+      'vidu',
+      'minimax',
+      'comfyui',
+      'local-qwen-image',
+      'local-bonsai-image',
+    ],
+    videos => const [
+      'doubao',
+      'qwen',
+      'agnes',
+      'kling',
+      'vidu',
+      'minimax',
+      'comfyui',
+      'local-minimax-h3',
+    ],
+    music => const [
+      'minimax',
+      'elevenlabs',
+      'acestep',
+      'mureka',
+      'lyria',
+      'minimax-local',
+      'stable-audio-3',
+      'yue2',
+      'magenta-rt2',
+    ],
+    _ => const [],
+  };
+
+  String get fixedVendor => this == systemone ? 'jev' : 'openai';
+
+  String get gatewayPath => isMedia ? '/modelkit$path' : '/modelkit/$task$path';
+
+  /// The bundled LiteAgent speaks Messages directly. For an opaque Responses
+  /// model id its Chat events use the local native Responses encoder.
+  String agentBaseUrl(int port) =>
+      ApiConfig.getInternalUrl(port) +
+      (this == responses
+          ? '/modelkit/agent/responses/v1'
+          : '/modelkit/chat/v1');
+
+  String get agentAdapter => this == messages ? 'anthropic' : 'openai';
+
+  bool accepts(String requestTask, String requestPath) {
+    if (requestTask != task) return false;
+    final incoming = requestPath
+        .split('?')
+        .first
+        .replaceFirst(RegExp(r'/$'), '');
+    if (incoming.isEmpty) {
+      return this != responses && this != messages && this != decisions;
+    }
+    if (incoming
+        .split('/')
+        .any((s) => s == '.' || s == '..' || s.contains('%'))) {
+      return false;
+    }
+    final canonical =
+        incoming.startsWith('/v1/') || incoming.startsWith('/api/')
+        ? incoming
+        : '/v1$incoming';
+    return canonical == path ||
+        (this == messages && canonical == '$path/count_tokens') ||
+        (this == responses && canonical.startsWith('$path/'));
+  }
+
+  static bool validBaseUrl(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty &&
+        !uri.hasQuery &&
+        !uri.hasFragment;
+  }
+
+  static bool validWorkflow(Object? data) =>
+      data is Map &&
+      data['workflow'] is Map &&
+      (data['workflow'] as Map).isNotEmpty &&
+      data['inputs'] is Map &&
+      data['inputs']['prompt'] is String &&
+      (data['inputs']['prompt'] as String).trim().isNotEmpty;
+
+  static bool needsWorkflow(String? vendor) => const {
+    'comfyui',
+    'local-qwen-image',
+    'local-minimax-h3',
+  }.contains(vendor);
+}
+
+extension RegisteredAgentEndpoint on LlmModelInfo {
+  bool get hasDeclaredEndpoint =>
+      (isCustom || isAppModel) && endpointProtocol != null;
+
+  CustomModelEndpoint? get agentEndpoint {
+    final endpoint = CustomModelEndpoint.parse(endpointProtocol);
+    return hasDeclaredEndpoint && task == 'chat' && endpoint?.task == task
+        ? endpoint
+        : null;
+  }
+}

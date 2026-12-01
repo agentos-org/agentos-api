@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Directory;
 
 import 'package:agentos_kernel/agentos_kernel.dart';
 import 'package:shelf/shelf.dart';
@@ -8,6 +9,9 @@ import '../../locator.dart';
 import '../../middleware.dart';
 import '../../services/modelkit/app_model_id.dart';
 import '../../services/modelkit/model_client.dart';
+import '../../services/modelkit/custom_model_endpoint.dart';
+import '../../services/modelkit/registered_media_relay.dart';
+import '../../services/modelkit/agent_responses_transport.dart';
 import '../../services/modelkit/model_list_guard.dart';
 import '../../services/modelkit/model_protocol.dart';
 import '../../services/appkit/appkit_service.dart';
@@ -42,8 +46,17 @@ class ModelKitController {
     required Future<KernelService?> kernelFuture,
     ModelClient? client,
     AppKitService? appKitService,
+    String? modelJobDirectory,
   }) : _client = client ?? ModelClient(kernelFuture: kernelFuture),
-       _appKitService = appKitService;
+       _appKitService = appKitService {
+    _media = RegisteredMediaRelay(
+      _client.serviceLocator,
+      Directory(modelJobDirectory ?? '.data/modelkit'),
+    );
+    appKitService?.addSubscriptionCleanup(_media.close);
+  }
+
+  late final RegisteredMediaRelay _media;
 
   final ModelClient _client;
   final AppKitService? _appKitService;
@@ -62,6 +75,10 @@ class ModelKitController {
     final router = Router();
 
     router.get('/models', _listModels);
+    router.post(
+      '/agent/responses/v1/chat/completions',
+      (Request r) => sendAgentResponses(r, _client),
+    );
 
     router.get('/chat/models', _listChatModels);
     router.get('/chat/models/', _listChatModels);
@@ -75,6 +92,10 @@ class ModelKitController {
     router.delete('/app-models/<id>', _unregisterAppModel);
     router.post('/app-models/<id>/toggle', _toggleAppModel);
 
+    for (final endpoint in CustomModelEndpoint.values.where((e) => e.isMedia)) {
+      router.all(endpoint.path, _media.handle);
+      router.all('${endpoint.path}/<tail|.*>', _media.handle);
+    }
     _registerForwardRoutes(router, ModelTask.chat);
     _registerForwardRoutes(router, ModelTask.embedding);
     _registerForwardRoutes(router, ModelTask.asr);
@@ -104,7 +125,7 @@ class ModelKitController {
 
   /// Lists models in the **task-oriented ModelKit wire schema**.
   ///
-  /// Each entry carries `task` (`chat` / `embedding` / `asr` / `tts`),
+  /// Each entry carries a ModelKit `task`,
   /// `input` / `output` modality wire names, and a `capabilities` block.
   Future<Response> _listModels(Request request) async {
     try {
@@ -123,6 +144,10 @@ class ModelKitController {
           'alias': model.alias,
           'description': model.description,
           'task': task.wireName,
+          if (model.hasDeclaredEndpoint) ...{
+            'endpointProtocol': model.endpointProtocol,
+            'provider': model.provider,
+          },
           'input': model.inputModalities.isNotEmpty
               ? model.inputModalities
               : _defaultInputs(task, vision: model.vision),
@@ -188,7 +213,10 @@ class ModelKitController {
       // otherwise a client sending the label back could only hit the first entry in the list and the other models could not be addressed precisely.
       final menuIds = resolveMenuIds(
         models: chatModels,
-        labels: [for (final model in chatModels) _menuModelLabel(model)],
+        labels: [
+          for (final model in chatModels)
+            model.endpointProtocol != null ? model.id : _menuModelLabel(model),
+        ],
       );
 
       final openaiData = <Map<String, dynamic>>[
@@ -201,6 +229,8 @@ class ModelKitController {
             'created': created,
             'owned_by': chatModels[i].provider,
             'meta': <String, dynamic>{
+              if (chatModels[i].endpointProtocol != null)
+                'endpointProtocol': chatModels[i].endpointProtocol,
               if (chatModels[i].contextWindowSize != null)
                 'n_ctx': chatModels[i].contextWindowSize,
             },
@@ -267,6 +297,9 @@ class ModelKitController {
       case ModelTask.chat:
         return vision ? const ['text', 'image'] : const ['text'];
       case ModelTask.embedding:
+      case ModelTask.image:
+      case ModelTask.video:
+      case ModelTask.music:
         return const ['text'];
       case ModelTask.asr:
         return const ['audio'];
@@ -286,7 +319,12 @@ class ModelKitController {
       case ModelTask.asr:
         return const ['text'];
       case ModelTask.tts:
+      case ModelTask.music:
         return const ['audio'];
+      case ModelTask.image:
+        return const ['image'];
+      case ModelTask.video:
+        return const ['video'];
       case ModelTask.decision:
         // Kept consistent with architecture.output_modalities of llama.cpp `/v1/models`.
         return const ['decisions'];
@@ -294,9 +332,10 @@ class ModelKitController {
   }
 
   Future<bool> _isModelAvailable(LlmModelInfo model) async {
+    if (model.isAppModel && !model.hasDeclaredEndpoint) return false;
     if (model.isRemote) return true;
     final task = _inferTaskFromModelType(model.type);
-    if (task == null) return false;
+    if (task == null || task.isMediaGeneration) return false;
     final port = await _client.serviceLocator.getServicePort(
       task.serviceKey,
       modelId: model.id,
@@ -329,6 +368,12 @@ class ModelKitController {
       case 'tts':
       case 'texttospeech':
         return ModelTask.tts;
+      case 'image':
+        return ModelTask.image;
+      case 'video':
+        return ModelTask.video;
+      case 'music':
+        return ModelTask.music;
     }
     if (normalized.contains('embedding')) return ModelTask.embedding;
     if (normalized.contains('speech') || normalized.contains('tts')) {
@@ -546,22 +591,22 @@ class ModelKitController {
         );
 
         final appName = _optionalString(body, 'appName');
+        final route = _appRoute(body, task);
         final record = AppModelData(
           id: id,
           name: name,
           alias: _optionalString(body, 'alias') ?? '',
           description: _optionalString(body, 'description') ?? '',
           task: task.name,
-          provider: _nonEmptyOr(
-            _optionalString(body, 'provider'),
-            'openai_compatible',
-          ),
+          provider: route.vendor,
+          endpointProtocol: route.endpoint.path,
+          adapterSettings: route.settings,
           inputModalities: inputs,
           outputModalities: outputs,
           stream: caps.stream,
           toolCall: caps.toolCall,
           reasoning: caps.reasoning,
-          baseUrl: _optionalString(body, 'baseUrl'),
+          baseUrl: route.baseUrl,
           apiKey: _optionalString(body, 'apiKey'),
           contextSize: _optionalInt(body, 'contextWindowSize'),
           maxOutputTokens: _optionalInt(body, 'maxOutputTokens'),
@@ -658,9 +703,16 @@ class ModelKitController {
           );
         }
 
-        // apiKey is overwritten only when a non-empty value is given explicitly, so a PUT cannot wipe a saved key by mistake.
+        // Reuse credentials only for the same upstream provider and origin.
         final newKey = _optionalString(body, 'apiKey') ?? '';
 
+        final route = _appRoute(body, task, existing: existing);
+        final oldBase = Uri.tryParse(existing.baseUrl ?? '');
+        final newBase = Uri.parse(route.baseUrl);
+        final keepKey =
+            existing.provider == route.vendor &&
+            oldBase?.authority == newBase.authority &&
+            oldBase?.scheme == newBase.scheme;
         final updated = AppModelData(
           id: id,
           name: name,
@@ -668,17 +720,18 @@ class ModelKitController {
           description:
               _optionalString(body, 'description') ?? existing.description,
           task: task.name,
-          provider: _nonEmptyOr(
-            _optionalString(body, 'provider'),
-            existing.provider,
-          ),
+          provider: route.vendor,
+          endpointProtocol: route.endpoint.path,
+          adapterSettings: route.settings,
           inputModalities: inputs,
           outputModalities: outputs,
           stream: caps.stream,
           toolCall: caps.toolCall,
           reasoning: caps.reasoning,
-          baseUrl: _optionalString(body, 'baseUrl') ?? existing.baseUrl,
-          apiKey: newKey.isNotEmpty ? newKey : existing.apiKey,
+          baseUrl: route.baseUrl,
+          apiKey: newKey.isNotEmpty
+              ? newKey
+              : (keepKey ? existing.apiKey : null),
           contextSize:
               _optionalInt(body, 'contextWindowSize') ?? existing.contextSize,
           maxOutputTokens:
@@ -966,14 +1019,94 @@ class ModelKitController {
     return result;
   }
 
+  static ({
+    CustomModelEndpoint endpoint,
+    String vendor,
+    String baseUrl,
+    String? settings,
+  })
+  _appRoute(
+    Map<String, dynamic> body,
+    ModelTask task, {
+    AppModelData? existing,
+  }) {
+    final path = body.containsKey('endpointProtocol')
+        ? _optionalString(body, 'endpointProtocol')
+        : existing?.endpointProtocol;
+    final endpoint = CustomModelEndpoint.parse(path);
+    if (endpoint == null || endpoint.task != task.name) {
+      throw _AppModelRequestException(
+        400,
+        'endpointProtocol must be a supported path for ${task.name}',
+      );
+    }
+    final baseUrl = _optionalString(body, 'baseUrl') ?? existing?.baseUrl ?? '';
+    if (!CustomModelEndpoint.validBaseUrl(baseUrl)) {
+      throw const _AppModelRequestException(
+        400,
+        'A valid HTTP(S) baseUrl is required',
+      );
+    }
+    final vendors = endpoint.vendors;
+    final defaultVendor = switch (endpoint) {
+      CustomModelEndpoint.chat => 'openai_compatible',
+      CustomModelEndpoint.responses => 'openai',
+      CustomModelEndpoint.messages => 'anthropic',
+      _ => vendors.isEmpty ? endpoint.fixedVendor : '',
+    };
+    final vendor =
+        _optionalString(body, 'provider') ??
+        (existing?.endpointProtocol == endpoint.path
+            ? existing?.provider
+            : null) ??
+        defaultVendor;
+    if (!(vendors.isEmpty
+        ? vendor == endpoint.fixedVendor
+        : vendors.contains(vendor))) {
+      throw _AppModelRequestException(
+        400,
+        'Select a supported provider for ${endpoint.path}',
+      );
+    }
+    final supplied = body['adapterSettings'];
+    String? settings;
+    if (CustomModelEndpoint.needsWorkflow(vendor)) {
+      if (!body.containsKey('adapterSettings') &&
+          existing?.provider == vendor &&
+          existing?.endpointProtocol == endpoint.path) {
+        settings = existing?.adapterSettings;
+      } else if (CustomModelEndpoint.validWorkflow(supplied)) {
+        settings = jsonEncode(supplied);
+      }
+      if (settings == null) {
+        throw const _AppModelRequestException(
+          400,
+          'adapterSettings requires an inline workflow and inputs.prompt',
+        );
+      }
+    } else if (supplied != null) {
+      throw _AppModelRequestException(
+        400,
+        'adapterSettings is not supported for $vendor',
+      );
+    }
+    return (
+      endpoint: endpoint,
+      vendor: vendor,
+      baseUrl: baseUrl,
+      settings: settings,
+    );
+  }
+
   static String _nonEmptyOr(String? value, String fallback) =>
       (value == null || value.isEmpty) ? fallback : value;
 
   /// Strictly parse `task` in a register/update request.
   ///
-  /// Accepts `chat` / `embedding` / `asr` / `tts` / `decision` (and the aliases of decision
-  /// `systemone`, `llm_decision`), case-insensitive; uses [fallback] when missing or empty;
-  /// any other value throws 400 instead of being silently treated as chat as before.
+  /// Accepts the wire names in [ModelTask] and the decision aliases
+  /// `systemone` and `llm_decision`, case-insensitively. Uses [fallback]
+  /// when the value is missing or empty.
+  /// Unknown values return HTTP 400.
   static ModelTask _resolveRegisteredTask(
     Object? raw, {
     required ModelTask fallback,
@@ -1032,8 +1165,8 @@ class ModelKitController {
   /// Normalize the capability flags.
   ///
   /// decision (`/v1/systemone`) neither streams nor supports tool calls or reasoning, so these are forced to false whatever
-  /// the caller passes; other tasks keep the historical defaults (stream/reasoning default to true,
-  /// tool_call defaults to false).
+  /// the caller passes. Media generation defaults all capability flags to false.
+  /// Other tasks keep the historical defaults.
   static ({bool stream, bool toolCall, bool reasoning}) _normalizeCapabilities(
     ModelTask task, {
     bool? stream,
@@ -1044,9 +1177,9 @@ class ModelKitController {
       return (stream: false, toolCall: false, reasoning: false);
     }
     return (
-      stream: stream ?? true,
+      stream: stream ?? !task.isMediaGeneration,
       toolCall: toolCall ?? false,
-      reasoning: reasoning ?? true,
+      reasoning: reasoning ?? !task.isMediaGeneration,
     );
   }
 

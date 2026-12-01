@@ -10,6 +10,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../../config.dart';
 import '../../locator.dart';
+import '../../services/modelkit/custom_model_endpoint.dart';
 import '../../middleware.dart';
 import '../../services/agentkit/agent_request_context_service.dart';
 import '../../services/agentkit/agentkit_service.dart';
@@ -18,6 +19,7 @@ import '../../services/modelkit/model_resolver.dart';
 
 class AgentKitController {
   AgentKitController({
+    this.gatewayPort = ApiConfig.defaultPort,
     required LiteAgentSDK sdk,
     AppKitService? appKitService,
     Future<KernelService?>? kernelFuture,
@@ -35,6 +37,7 @@ class AgentKitController {
   final LiteAgentSDK _sdk;
   final Future<KernelService?> _kernelFuture;
   final AgentOSServiceLocator _serviceLocator;
+  final int gatewayPort;
   final AgentKitService _agentKitService;
   final AgentRequestContextService _requestContextService;
   static const Duration _defaultFunctionCallTimeout = Duration(minutes: 5);
@@ -879,7 +882,9 @@ class AgentKitController {
         : config.adapter!;
     final matchingModels = (await _serviceLocator.getLlmModelList())
         .where(
-          (model) => model.name == config.model && model.provider == adapter,
+          (model) => model.agentEndpoint != null
+              ? model.id == config.model
+              : model.name == config.model && model.provider == adapter,
         )
         .toList(growable: false);
     final modelCapabilities = <String, bool>{
@@ -1027,8 +1032,7 @@ class AgentKitController {
       if (!injectFallbackWhenEmptyCore) {
         _logLlmConfigResolution(
           context: logContext,
-          source:
-              'preserve session/agent default because userTask.llmConfig has no core fields',
+          source: 'preserve session/agent default because userTask.llmConfig has no core fields',
           raw: rawLlmConfig,
           merged: null,
           resolved: null,
@@ -1206,26 +1210,32 @@ class AgentKitController {
       requestLogger.warning('AgentKit model resolution: $warning');
     }
     final matched = resolution.model;
-    if (matched == null) {
+    if (matched == null || matched.isMediaGeneration) {
       return null;
     }
 
-    final baseUrl = await _resolveModelBaseUrl(matched);
+    final endpoint = matched.agentEndpoint;
+    if ((matched.isAppModel || matched.endpointProtocol != null) &&
+        endpoint == null)
+      return null;
+    final baseUrl =
+        endpoint?.agentBaseUrl(gatewayPort) ??
+        await _resolveModelBaseUrl(matched);
     if (baseUrl == null || baseUrl.isEmpty) {
       return null;
     }
 
-    final adapter = matched.provider.trim().isEmpty
-        ? 'openai'
-        : matched.provider;
+    final adapter =
+        endpoint?.agentAdapter ??
+        (matched.provider.trim().isEmpty ? 'openai' : matched.provider);
     final result = <String, dynamic>{
       // liteagent uses `lite_oneapi`; the real upstream provider is distinguished by `adapter`.
       // kernel build LLMConfig `provider=lite_oneapi` `adapter=model.provider`,
       'provider': 'lite_oneapi',
       'adapter': adapter,
       'baseUrl': baseUrl,
-      'apiKey': matched.apiKey ?? '',
-      'model': matched.name,
+      'apiKey': endpoint != null ? '' : matched.apiKey ?? '',
+      'model': endpoint != null ? matched.id : matched.name,
       'contextWindowSize': matched.contextWindowSize,
       'modelCapabilities': <String, bool>{
         'stream': matched.stream,
@@ -1634,12 +1644,11 @@ class AgentKitController {
   }
 }
 
-typedef _FailPendingCallbacks =
-    void Function(
-      Set<String> sessionIds, {
-      required String code,
-      required String message,
-    });
+typedef _FailPendingCallbacks = void Function(
+  Set<String> sessionIds, {
+  required String code,
+  required String message,
+});
 
 class _ChatRequestLifecycle {
   _ChatRequestLifecycle({

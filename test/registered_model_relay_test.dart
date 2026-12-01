@@ -1,0 +1,429 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agentos_api/agentos_api.dart';
+import 'package:http/http.dart' as http;
+import 'package:shelf/shelf_io.dart' as shelf_io;
+import 'package:shelf_router/shelf_router.dart';
+import 'package:test/test.dart';
+
+class _Models extends DefaultServiceLocator {
+  final models = <LlmModelInfo>[];
+  @override
+  Future<List<LlmModelInfo>> getLlmModelList() async => models;
+}
+
+void main() {
+  for (final isApp in [false, true]) {
+    group(
+      isApp ? 'App registration' : 'manual registration',
+      () => relayTests(isApp),
+    );
+  }
+}
+
+void relayTests(bool isApp) {
+  late HttpServer upstream, gateway;
+  late Directory jobs;
+  late _Models locator;
+  late Uri root;
+  late List<({Uri uri, String method, HttpHeaders headers, List<int> bytes})>
+  seen;
+  late Object Function(HttpRequest request) reply;
+
+  setUp(() async {
+    seen = [];
+    locator = _Models();
+    jobs = await Directory.systemTemp.createTemp();
+    upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    reply = (_) => {'ok': true};
+    upstream.listen((r) async {
+      final bytes = await r.expand((chunk) => chunk).toList();
+      seen.add((
+        uri: r.uri,
+        method: r.method,
+        headers: r.headers,
+        bytes: bytes,
+      ));
+      r.response.headers.contentType = ContentType.json;
+      final result = reply(r);
+      if (result is List<int>) {
+        r.response.add(result);
+      } else if (result is String) {
+        r.response.write(result);
+      } else {
+        r.response.write(jsonEncode(result));
+      }
+      await r.response.close();
+    });
+    final controller = ModelKitController(
+      kernelFuture: Future.value(null),
+      modelJobDirectory: jobs.path,
+      client: ModelClient(
+        serviceLocator: locator,
+        kernelFuture: Future.value(null),
+      ),
+    );
+    final router = Router()..mount('/modelkit/', controller.router.call);
+    gateway = await shelf_io.serve(
+      router.call,
+      InternetAddress.loopbackIPv4,
+      0,
+    );
+    root = Uri.parse('http://127.0.0.1:${gateway.port}');
+  });
+
+  tearDown(() async {
+    await gateway.close(force: true);
+    await upstream.close(force: true);
+    await jobs.delete(recursive: true);
+  });
+
+  LlmModelInfo register(
+    CustomModelEndpoint endpoint,
+    String provider, {
+    String? key = 'stored-key',
+    String prefix = '',
+  }) {
+    final m = LlmModelInfo(
+      id: 'id-${endpoint.name}',
+      name: 'upstream-${endpoint.name}',
+      alias: 'alias-${endpoint.name}',
+      task: endpoint.task,
+      type: endpoint.task,
+      endpointProtocol: endpoint.path,
+      provider: provider,
+      isCustom: !isApp,
+      isAppModel: isApp,
+      baseUrl: 'http://127.0.0.1:${upstream.port}$prefix',
+      apiKey: key,
+      description: '',
+      parameters: '',
+      paramsB: 0,
+      quantization: '',
+      sizeGB: 0,
+      minRAMGB: 0,
+      downloadUrl: '',
+      tags: [],
+      repoId: '',
+    );
+    locator.models.add(m);
+    return m;
+  }
+
+  Future<http.Response> post(String path, Map<String, dynamic> data) =>
+      http.post(
+        root.resolve(path),
+        headers: {
+          'content-type': 'application/json',
+          'authorization': 'Bearer caller-key',
+          'x-api-key': 'caller-key',
+        },
+        body: jsonEncode(data),
+      );
+  Map<String, dynamic> json(http.Response r) =>
+      jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+
+  for (final (endpoint, vendor, expected) in [
+    (
+      CustomModelEndpoint.chat,
+      'qwen',
+      '/proxy/compatible-mode/v1/chat/completions',
+    ),
+    (
+      CustomModelEndpoint.responses,
+      'qwen',
+      '/proxy/compatible-mode/v1/responses',
+    ),
+    (CustomModelEndpoint.messages, 'kimi', '/proxy/anthropic/v1/messages'),
+    (CustomModelEndpoint.messages, 'anthropic', '/proxy/v1/messages'),
+    (
+      CustomModelEndpoint.chat,
+      'openai_compatible',
+      '/proxy/v1/chat/completions',
+    ),
+    (CustomModelEndpoint.decisions, 'openai', '/proxy/v1/decisions'),
+    (CustomModelEndpoint.systemone, 'jev', '/proxy/v1/systemone'),
+    (CustomModelEndpoint.embeddings, 'openai', '/proxy/v1/embeddings'),
+  ]) {
+    test(
+      '${endpoint.name} via $vendor uses the registered model, host, path and auth',
+      () async {
+        final m = register(endpoint, vendor, prefix: '/proxy/v1');
+        final result = await post(endpoint.gatewayPath, {
+          'model': m.id,
+          'base_url': 'http://untrusted.invalid',
+          'channel': 'bogus',
+          'endpoint': '/wrong',
+          if (endpoint == CustomModelEndpoint.responses) 'input': 'hello',
+          if (endpoint.task == 'chat' &&
+              endpoint != CustomModelEndpoint.responses)
+            'messages': [
+              {
+                'role': endpoint == CustomModelEndpoint.chat
+                    ? 'developer'
+                    : 'user',
+                'content': 'hello',
+              },
+            ],
+          if (endpoint == CustomModelEndpoint.messages) 'max_tokens': 20,
+        });
+        expect(result.statusCode, 200, reason: result.body);
+        final call = seen.single;
+        expect(call.method, 'POST');
+        expect(call.uri.path, expected);
+        final sent = jsonDecode(utf8.decode(call.bytes));
+        expect(sent['model'], m.name);
+        expect(sent.containsKey('base_url'), isFalse);
+        if (vendor == 'qwen' && endpoint == CustomModelEndpoint.chat) {
+          expect(sent['messages'][0]['role'], 'system');
+        }
+        if (vendor == 'anthropic') {
+          expect(call.headers.value('x-api-key'), 'stored-key');
+          expect(call.headers.value('authorization'), isNull);
+          expect(call.headers.value('anthropic-version'), '2023-06-01');
+        } else {
+          expect(call.headers.value('authorization'), 'Bearer stored-key');
+          expect(call.headers.value('x-api-key'), isNull);
+        }
+      },
+    );
+  }
+
+  test(
+    'versioned Doubao roots and MiMo keys follow the selected adapter',
+    () async {
+      final r = register(
+        CustomModelEndpoint.responses,
+        'doubao',
+        prefix: '/proxy/api/v3',
+      );
+      final m = register(
+        CustomModelEndpoint.messages,
+        'doubao',
+        prefix: '/proxy/api/v3',
+      );
+      final c = register(CustomModelEndpoint.chat, 'mimo', prefix: '/proxy/v2');
+      expect(
+        (await post(CustomModelEndpoint.responses.gatewayPath, {
+          'model': r.id,
+          'input': 'hello',
+        })).statusCode,
+        200,
+      );
+      expect(seen.last.uri.path, '/proxy/api/v3/responses');
+      expect(
+        (await post(CustomModelEndpoint.messages.gatewayPath, {
+          'model': m.id,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+          'max_tokens': 10,
+        })).statusCode,
+        200,
+      );
+      expect(seen.last.uri.path, '/proxy/api/compatible/v1/messages');
+      expect(
+        (await post(CustomModelEndpoint.chat.gatewayPath, {
+          'model': c.id,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        })).statusCode,
+        200,
+      );
+      expect(seen.last.uri.path, '/proxy/v2/chat/completions');
+      expect(seen.last.headers.value('api-key'), 'stored-key');
+      expect(seen.last.headers.value('authorization'), isNull);
+    },
+  );
+
+  test('model catalog publishes stable ids and declared protocols', () async {
+    final m = register(CustomModelEndpoint.responses, 'openai');
+    final external = await http.get(root.resolve('/modelkit/models'));
+    expect(
+      (jsonDecode(external.body) as List).single['endpointProtocol'],
+      m.endpointProtocol,
+    );
+    final chat = json(
+      await http.get(root.resolve('/modelkit/chat/v1/models')),
+    )['data'].single;
+    expect(chat['id'], m.id);
+    expect(chat['meta']['endpointProtocol'], m.endpointProtocol);
+    expect(chat['aliases'], contains(m.name));
+  });
+
+  test(
+    'mismatched endpoints return native errors before any upstream request',
+    () async {
+      final m = register(CustomModelEndpoint.responses, 'openai');
+      for (final path in [
+        '/modelkit/chat',
+        '/modelkit/chat/v1/messages',
+        '/modelkit/chat/v1/unknown',
+        '/modelkit/asr',
+        '/modelkit/api/v1/videos',
+      ]) {
+        final r = await post(path, {'model': m.id});
+        expect(r.statusCode, 400, reason: r.body);
+        expect(
+          json(r)['error']['message'],
+          contains('/modelkit/chat/v1/responses'),
+        );
+        if (path.endsWith('messages')) {
+          expect(json(r)['type'], 'error');
+        } else {
+          expect(json(r)['error']['code'], 'unsupported_protocol');
+        }
+      }
+      expect(seen, isEmpty);
+    },
+  );
+
+  test(
+    'ASR preserves binary file and TTS returns audio; blank keys stay blank',
+    () async {
+      final asr = register(
+        CustomModelEndpoint.transcriptions,
+        'openai',
+        key: null,
+      );
+      final tts = register(CustomModelEndpoint.speech, 'openai', key: null);
+      final bytes = [0, 255, 13, 10, 128, 97];
+      final form = http.MultipartRequest('POST', root.resolve('/modelkit/asr'))
+        ..fields.addAll({'model': asr.id, 'language': 'zh'})
+        ..files.add(
+          http.MultipartFile.fromBytes('file', bytes, filename: '录音.wav'),
+        );
+      expect((await form.send()).statusCode, 200);
+      expect(seen.single.uri.path, '/v1/audio/transcriptions');
+      final payload = latin1.decode(seen.single.bytes);
+      expect(payload, contains(latin1.decode(bytes)));
+      expect(payload, contains(asr.name));
+      expect(payload, isNot(contains(asr.id)));
+      reply = (r) {
+        r.response.headers.set('content-type', 'audio/mpeg');
+        return bytes;
+      };
+      final r = await post('/modelkit/tts', {
+        'model': tts.id,
+        'input': '你好',
+        'voice': 'alloy',
+      });
+      expect(r.bodyBytes, bytes);
+      expect(seen.last.uri.path, '/v1/audio/speech');
+      expect(seen.last.headers.value('authorization'), isNull);
+      expect(seen.last.headers.value('x-api-key'), isNull);
+    },
+  );
+
+  test('public Responses SSE retains event names; internal agent builds native Responses by id', () async {
+    final m = register(CustomModelEndpoint.responses, 'qwen');
+    reply = (r) {
+      r.response.headers.set('content-type', 'text/event-stream');
+      return 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hi"}\n\n'
+          'event: response.completed\ndata: {"type":"response.completed","response":{"id":"r","status":"completed","output":[]}}\n\n';
+    };
+    final external = await post(CustomModelEndpoint.responses.gatewayPath, {
+      'model': m.id,
+      'input': 'hi',
+      'stream': true,
+    });
+    expect(external.body, contains('event: response.output_text.delta'));
+    final agent = await post('/modelkit/agent/responses/v1/chat/completions', {
+      'model': m.id,
+      'messages': [
+        {'role': 'user', 'content': 'hello'},
+      ],
+      'stream': true,
+    });
+    expect(agent.statusCode, 200, reason: agent.body);
+    expect(agent.body, contains('chat.completion.chunk'));
+    expect(agent.body, contains('[DONE]'));
+    expect(seen.last.uri.path, '/compatible-mode/v1/responses');
+    final native = jsonDecode(utf8.decode(seen.last.bytes));
+    expect(native['model'], m.name);
+    expect(native['input'], isNotEmpty);
+    expect(native.containsKey('messages'), isFalse);
+  });
+
+  test('OpenRouter image and video submit, poll and download through the mounted gateway', () async {
+    final image = register(CustomModelEndpoint.images, 'agnes', prefix: '/v1');
+    final video = register(CustomModelEndpoint.videos, 'agnes', prefix: '/v1');
+    reply = (r) => switch (r.uri.path) {
+      '/v1/images/generations' => {
+        'data': [
+          {'b64_json': 'YWJj'},
+        ],
+      },
+      '/v1/videos' => {'video_id': 'v1-job', 'status': 'queued'},
+      '/agnesapi' => {
+        'status': 'completed',
+        'url': 'data:video/mp4;base64,YWJj',
+      },
+      _ => throw StateError(r.uri.path),
+    };
+    final i = await post(CustomModelEndpoint.images.gatewayPath, {
+      'model': image.id,
+      'prompt': 'trees',
+    });
+    expect(i.statusCode, 200, reason: i.body);
+    expect(json(i)['data'][0]['b64_json'], 'YWJj');
+    final v = await post(CustomModelEndpoint.videos.gatewayPath, {
+      'model': video.id,
+      'prompt': 'trees',
+    });
+    expect(v.statusCode, 202, reason: v.body);
+    expect(jsonDecode(utf8.decode(seen.last.bytes))['model'], video.name);
+    final poll = Uri.parse(json(v)['polling_url']);
+    expect(poll.path, startsWith('/modelkit/api/v1/videos/'));
+    final headers = {'authorization': 'Bearer caller-key'};
+    expect((await http.get(poll)).statusCode, 404);
+    final status = await http.get(poll, headers: headers);
+    expect(status.statusCode, 200, reason: status.body);
+    final download = await http.get(
+      Uri.parse('$poll/content'),
+      headers: headers,
+    );
+    expect(download.bodyBytes, [97, 98, 99]);
+    expect(seen.last.uri.queryParameters['model_name'], video.name);
+    expect(seen.last.headers.value('authorization'), 'Bearer stored-key');
+  });
+
+  test(
+    'OpenMusic returns a persistent task, polling location and track content',
+    () async {
+      final m = register(CustomModelEndpoint.music, 'elevenlabs');
+      reply = (r) {
+        r.response.headers.set('content-type', 'audio/mpeg');
+        return [73, 68, 51, 0, 255];
+      };
+      final accepted = await post(CustomModelEndpoint.music.gatewayPath, {
+        'model': m.id,
+        'prompt': 'piano',
+      });
+      expect(accepted.statusCode, 202, reason: accepted.body);
+      final uri = root.resolve(accepted.headers['location']!);
+      expect(uri.path, startsWith('/modelkit/v1/music/'));
+      final headers = {'authorization': 'Bearer caller-key'};
+      http.Response? status;
+      for (var i = 0; i < 100; i++) {
+        status = await http.get(uri, headers: headers);
+        if (json(status)['status'] == 'completed' ||
+            json(status)['status'] == 'failed') {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(json(status!)['status'], 'completed', reason: status.body);
+      final audio = await http.get(
+        root.resolve('${uri.path}/content'),
+        headers: headers,
+      );
+      expect(audio.bodyBytes, [73, 68, 51, 0, 255]);
+      expect(seen.single.uri.path, '/v1/music');
+      expect(seen.single.headers.value('xi-api-key'), 'stored-key');
+      expect(jsonDecode(utf8.decode(seen.single.bytes))['model_id'], m.name);
+    },
+  );
+}

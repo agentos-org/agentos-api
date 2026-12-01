@@ -7,6 +7,10 @@ environment:
   sdk: ">=3.13.0 <4.0.0"
 
 dependencies:
+  lite_oneapi: ^0.4.0
+  liteagent_core: ^3.1.1
+  mime: ^2.0.0
+  http: ^1.6.0
   shelf: ^1.4.2
   shelf_router: ^1.1.2
   json_annotation: ^4.9.0
@@ -22,7 +26,6 @@ dependencies:
   agentos_kernel: ^0.3.0
 
 dev_dependencies:
-  http: ^1.2.2
   lints: ^6.0.0
   sse_client_dart: ^3.0.0
   test: ^1.25.6

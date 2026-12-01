@@ -16,6 +16,7 @@ import 'package:test/test.dart';
 /// window in which real storage "read-modify-write" is not atomic, to verify that the controller serializes concurrent writes with the same name.
 class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
   final List<AppModelData> _models = [];
+  int? fallbackPort;
 
   @override
   String get liteagentBaseUrl => 'http://127.0.0.1:9527/api/v1';
@@ -25,7 +26,7 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
 
   @override
   Future<int?> getServicePort(String serviceKey, {String? modelId}) async =>
-      null;
+      fallbackPort;
 
   @override
   Future<List<AppInfo>> getAppInfoList() async => const [];
@@ -54,6 +55,9 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
           baseUrl: m.baseUrl,
           apiKey: m.apiKey,
           isAppModel: true,
+          endpointProtocol: m.endpointProtocol,
+          adapterSettings: m.adapterSettings,
+          provider: m.provider,
           appBundleId: m.appBundleId,
           appName: m.appName,
           task: m.task,
@@ -112,6 +116,8 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
       description: m.description,
       task: m.task,
       provider: m.provider,
+      endpointProtocol: m.endpointProtocol,
+      adapterSettings: m.adapterSettings,
       inputModalities: m.inputModalities,
       outputModalities: m.outputModalities,
       stream: m.stream,
@@ -234,13 +240,198 @@ void main() {
   Map<String, dynamic> decisionBody({String name = 'qwen-decision'}) => {
     'name': name,
     'task': 'decision',
+    'endpointProtocol': '/v1/systemone',
     'baseUrl': 'http://127.0.0.1:1',
   };
 
   Map<String, dynamic> chatBody(String name) => {
     'name': name,
+    'endpointProtocol': '/v1/chat/completions',
     'baseUrl': 'http://127.0.0.1:1',
   };
+
+  test('register and replace require a valid declared route; update validates the merged route', () async {
+    final token = await registerBundle(_bundleA);
+    final body = chatBody('routed-model');
+    for (final patch in [
+      {'endpointProtocol': null},
+      {'endpointProtocol': '/v1/music'},
+      {'endpointProtocol': '/v1/responses', 'provider': 'anthropic'},
+      {'baseUrl': 'invalid'},
+      {
+        'adapterSettings': {'workflow': {}},
+      },
+    ]) {
+      expect((await register(token, {...body, ...patch})).statusCode, 400);
+    }
+    final id = await registerOk(token, {
+      ...body,
+      'endpointProtocol': '/v1/responses',
+      'provider': 'qwen',
+      'apiKey': 'saved-key',
+    });
+    final missing = Map.of(body)..remove('endpointProtocol');
+    expect((await register(token, missing)).statusCode, 400);
+    expect((await update(token, id, {'alias': 'app route'})).statusCode, 200);
+    expect(locator.byId(id)!.apiKey, 'saved-key');
+    final listing =
+        (_decode(
+              await get(Uri.parse('$host/modelkit/app-models')),
+            ) as List).single
+            as Map;
+    expect(listing['endpointProtocol'], '/v1/responses');
+    expect(listing['provider'], 'qwen');
+    expect(listing.containsKey('apiKey'), isFalse);
+    expect((await update(token, id, {'task': 'music'})).statusCode, 400);
+    expect(
+      (await update(token, id, {
+        'task': 'music',
+        'endpointProtocol': '/v1/music',
+        'provider': 'stable-audio-3',
+      })).statusCode,
+      200,
+    );
+    expect(locator.byId(id)!.apiKey, isNull);
+    expect(locator.byId(id)!.endpointProtocol, '/v1/music');
+  });
+
+  test(
+    'App workflow settings survive metadata updates and stay write-only',
+    () async {
+      final token = await registerBundle(_bundleA);
+      final body = {
+        ...chatBody('workflow-model'),
+        'task': 'image',
+        'endpointProtocol': '/api/v1/images',
+        'provider': 'comfyui',
+      };
+      final settings = {
+        'workflow': {
+          '1': {'class_type': 'CLIPTextEncode'},
+        },
+        'inputs': {'prompt': '1.text'},
+      };
+      expect((await register(token, body)).statusCode, 400);
+      final id = await registerOk(token, {
+        ...body,
+        'adapterSettings': settings,
+      });
+      expect((await update(token, id, {'alias': 'Image'})).statusCode, 200);
+      expect(jsonDecode(locator.byId(id)!.adapterSettings!), settings);
+      final listing =
+          (_decode(
+                await get(Uri.parse('$host/modelkit/app-models')),
+              ) as List).single
+              as Map;
+      expect(listing.containsKey('adapterSettings'), isFalse);
+      expect((await update(token, id, {'provider': 'qwen'})).statusCode, 200);
+      expect(locator.byId(id)!.adapterSettings, isNull);
+    },
+  );
+
+  test(
+    'an unavailable app model does not fall back to a local service',
+    () async {
+      final token = await registerBundle(_bundleA);
+      final id = await registerOk(token, {
+        ...chatBody('app-chat'),
+        'alias': 'app-alias',
+      });
+      expect((await toggle(token, id)).statusCode, 200);
+      locator.fallbackPort = 1;
+
+      for (final identifier in [id, 'app-chat', 'app-alias']) {
+        final response = await post(
+          Uri.parse('$host/modelkit/chat'),
+          headers: {'content-type': 'application/json'},
+          body: jsonEncode({'model': identifier}),
+        );
+        expect(response.statusCode, 503, reason: response.body);
+        expect(
+          (_asMap(response)['error'] as Map)['message'],
+          'App model "$identifier" is unavailable',
+        );
+      }
+    },
+  );
+
+  test('media app models register, update and retain their task in model discovery', () async {
+    final token = await registerBundle(_bundleA);
+
+    for (final (task, output) in [
+      ('image', 'image'),
+      ('video', 'video'),
+      ('music', 'audio'),
+    ]) {
+      final id = await registerOk(token, {
+        'name': 'generator-$task',
+        'endpointProtocol': CustomModelEndpoint.values
+            .firstWhere((e) => e.task == task)
+            .path,
+        'provider': task == 'music' ? 'minimax' : 'qwen',
+        'task': task,
+        'baseUrl': 'http://127.0.0.1:1',
+      });
+
+      final model = locator.byId(id)!;
+      expect(model.task, task);
+      expect(model.inputModalities, ['text']);
+      expect(model.outputModalities, [output]);
+      expect(
+        [model.stream, model.toolCall, model.reasoning],
+        [false, false, false],
+      );
+
+      final updated = await update(token, id, {'alias': 'Updated $task'});
+      expect(updated.statusCode, 200, reason: updated.body);
+      final response = await get(Uri.parse('$host/modelkit/models'));
+      final models = (_decode(response) as List).cast<Map<String, dynamic>>();
+      final discovered = models.singleWhere((model) => model['id'] == id);
+      expect(discovered['task'], task);
+      expect(discovered['output'], [output]);
+      expect(discovered['source'], 'app');
+
+      final chat = await post(
+        Uri.parse('$host/modelkit/chat'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'model': id}),
+      );
+      expect(chat.statusCode, 400);
+    }
+  });
+
+  test('a media alias cannot shadow a chat model name', () async {
+    final token = await registerBundle(_bundleA);
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((request) async {
+      await request.drain<void>();
+      request.response
+        ..headers.set(HttpHeaders.contentTypeHeader, 'application/json')
+        ..write('{"choices":[]}');
+      await request.response.close();
+    });
+    await registerOk(token, {
+      'name': 'generator',
+      'endpointProtocol': '/api/v1/images',
+      'provider': 'qwen',
+      'alias': 'shared-name',
+      'task': 'image',
+      'baseUrl': 'http://127.0.0.1:1',
+    });
+    await registerOk(token, {
+      'name': 'shared-name',
+      'endpointProtocol': '/v1/chat/completions',
+      'baseUrl': _hostOf(upstream),
+    });
+
+    final response = await post(
+      Uri.parse('$host/modelkit/chat'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({'model': 'shared-name'}),
+    );
+    expect(response.statusCode, 200, reason: response.body);
+  });
 
   group('认证', () {
     test('写接口缺少或使用无效 token 时返回 401，且不会写入任何数据', () async {
@@ -689,13 +880,17 @@ void main() {
       final token = await registerBundle(_bundleA);
       final id = await registerOk(token, {
         'name': 'multi',
+        'endpointProtocol': '/v1/chat/completions',
         'task': 'chat',
         'baseUrl': 'http://127.0.0.1:1',
         'input': ['text', 'image'],
         'capabilities': {'stream': true, 'tool_call': true, 'reasoning': true},
       });
 
-      final response = await update(token, id, {'task': 'decision'});
+      final response = await update(token, id, {
+        'task': 'decision',
+        'endpointProtocol': '/v1/systemone',
+      });
       expect(response.statusCode, 200, reason: response.body);
 
       final model = locator.byId(id)!;
@@ -1079,12 +1274,12 @@ void main() {
       expect(hitsB, ['B']);
     });
 
-    test('/chat/models：菜单标签冲突的模型回退为真实 id，不冲突的保持标签', () async {
+    test('/chat/models：声明接口协议的 App 模型统一返回稳定 id', () async {
       final tokenA = await registerBundle(_bundleA);
       final tokenB = await registerBundle(_bundleB);
       final idAX = await registerOk(tokenA, chatBody('gpt-x'));
       final idBX = await registerOk(tokenB, chatBody('gpt-x'));
-      await registerOk(tokenA, chatBody('gpt-y'));
+      final idAY = await registerOk(tokenA, chatBody('gpt-y'));
 
       final chatList = _asMap(
         await get(Uri.parse('$host/modelkit/chat/models')),
@@ -1094,8 +1289,7 @@ void main() {
           .map((m) => m['id'])
           .toList();
       expect(ids, hasLength(3));
-      expect(ids, containsAll([idAX, idBX]));
-      expect(ids, contains('gpt-y'));
+      expect(ids, containsAll([idAX, idBX, idAY]));
       expect(ids, isNot(contains('gpt-x')));
     });
   });

@@ -14,7 +14,12 @@ class KernelBootstrapResult {
   final kernel.KernelService? kernelService;
   final LiteAgentSDK liteAgentSdk;
 
-  const KernelBootstrapResult({this.kernelService, required this.liteAgentSdk});
+  final int gatewayPort;
+  const KernelBootstrapResult({
+    this.kernelService,
+    required this.liteAgentSdk,
+    this.gatewayPort = ApiConfig.defaultPort,
+  });
 
   /// Updates LiteAgent SDK base URL from ServiceLocator at runtime.
   ///
@@ -59,6 +64,7 @@ class KernelBootstrapResult {
     }
     final llmModels = buildKernelLlmModels(
       llmModelList,
+      gatewayPort: gatewayPort,
       llmBaseUrl: llmPort != null ? 'http://localhost:$llmPort' : null,
       llmApiKey: llmApiKey,
     );
@@ -145,6 +151,7 @@ class KernelBootstrap {
   static Future<KernelBootstrapResult> createKernel(
     AgentOSServiceLocator serviceLocator, {
     kernel.KernelRuntimeConfig runtime = const kernel.KernelRuntimeConfig(),
+    int gatewayPort = ApiConfig.defaultPort,
   }) async {
     final liteagentBaseUrl = serviceLocator.liteagentBaseUrl;
     final liteAgentSdk = LiteAgentSDK(baseUrl: liteagentBaseUrl);
@@ -156,6 +163,7 @@ class KernelBootstrap {
       runtime: resolvedRuntime,
     );
     final result = KernelBootstrapResult(
+      gatewayPort: gatewayPort,
       kernelService: kernelService,
       liteAgentSdk: liteAgentSdk,
     );

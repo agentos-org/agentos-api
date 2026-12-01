@@ -1812,6 +1812,10 @@ kernel default LLM configuration.
 | `ALL /modelkit/tts/*` | Forward to a custom TTS upstream path |
 | `ALL /modelkit/decision` | Forward to the decision-model default endpoint (`/systemone`, i.e. upstream `/v1/systemone`) |
 | `ALL /modelkit/decision/*` | Forward to a custom decision-model upstream path |
+| `POST /modelkit/decision/v1/decisions` | OpenAI Decisions for a custom model declaring this protocol |
+| `POST /modelkit/api/v1/images` | Generate an image using the selected OpenRouter-format adapter |
+| `POST /modelkit/api/v1/videos` | Submit a video job. Follow the returned `polling_url` and `unsigned_urls` to retrieve content |
+| `POST /modelkit/v1/music` | Submit a LiteVar OpenMusic task. Poll the returned `Location` and download the completed track |
 | `GET /modelkit/app-models` | List all app-registered models |
 | `POST /modelkit/app-models` | Register a model from a third-party app |
 | `PUT /modelkit/app-models/<id>` | Update an app-registered model |
@@ -1828,7 +1832,9 @@ kernel default LLM configuration.
 | `name` | `string` | Yes | Upstream model name. For remote models, the gateway may rewrite request body `model` from `id` to this value before forwarding. |
 | `alias` | `string` | Yes | Human-friendly model alias. |
 | `description` | `string` | Yes | Model description from the service locator. |
-| `task` | `string` | Yes | `chat`, `embedding`, `asr`, `tts`, or `decision` (decision models, llama.cpp `/v1/systemone`). |
+| `task` | `string` | Yes | `chat`, `embedding`, `asr`, `tts`, `decision`, `image`, `video`, or `music`. |
+| `endpointProtocol` | `string` | No | For a manually configured or app-registered model, its declared protocol path (for example `/v1/responses`). Call its matching ModelKit endpoint with the stable model `id`. |
+| `provider` | `string` | No | Upstream adapter for a model with a declared protocol. |
 | `input` | `string[]` | Yes | Input modalities, such as `text`, `image`, or `audio`. Multimodal decision models (such as Clef) accept `image`. |
 | `output` | `string[]` | Yes | Output modalities, such as `text`, `audio`, or `decisions` (decision models). |
 | `capabilities` | `ModelCapabilities` | Yes | Capability flags. |
@@ -1995,8 +2001,12 @@ keys may be reduced to basenames.
 #### GET /modelkit/models
 
 Lists available models in the task-oriented wire schema. Each entry carries
-`task` (`chat` / `embedding` / `asr` / `tts` / `decision`), `input` / `output` modalities,
-and a `capabilities` block (`vision`, `tool_call`, `stream`, `reasoning`).
+`task`, `input` / `output` modalities, and a `capabilities` block
+(`vision`, `tool_call`, `stream`, `reasoning`).
+Custom and app registrations support `image`, `video`, and `music` for discovery.
+Apps use the existing `POST /modelkit/app-models` endpoint. The default input is
+`text`, and the default outputs are `image`, `video`, and `audio`, respectively.
+For manual and app-registered models with a declared protocol, ModelKit uses the saved adapter, upstream model and credentials. Calling a different protocol returns HTTP 400 before an upstream request. The chat, ASR, TTS, decision and embedding paths use the `/modelkit/<task>` prefix. Image, video and music use the routes above. For existing custom records without `endpointProtocol`, the legacy routing rules still apply. App records without a protocol are excluded from discovery.
 `id` is the unique model identifier used by the gateway for routing and lookup:
 a 12-character hash-style ID for local / platform models, and the hashid the
 gateway generated at registration for app-registered models (see
@@ -2486,17 +2496,7 @@ Response: `200 OK`
 }
 ```
 
-The `id` field is a display-oriented label built from the model's alias and
-name (format: `alias (name)` when they differ, or just the alias/name). The
-`aliases` array contains both `name` and `alias` for lookup flexibility. The
-`meta.n_ctx` field carries the context window size when available.
-
-Display labels can collide (for example two apps each registering a model named
-`gpt-4o`). So that a client never receives an `id` that points at more than one
-model, whenever a label appears more than once in the list **every** entry using
-that label falls back to the model's real `id`, while the remaining entries keep
-their display label. For exact
-addressing, use the `id` returned by `GET /modelkit/models`.
+Chat models with a declared protocol, including app-registered models, return their stable model `id`. Other chat models use a display label (`alias (name)` when the two differ), falling back to real IDs when labels collide. The `aliases` array contains the name and alias. The optional `meta.n_ctx` field carries the context window size.
 
 #### App Model Registration API
 
@@ -2546,17 +2546,37 @@ is rejected with `400` rather than silently ignored.
 | `name` | `string` | Yes | Model display name. For remote models this is the upstream model name; ModelKit rewrites the request `model` field from the `id` to this name. Must be unique among the models registered by the same app; together with `appBundleId` it determines the `id` (see [POST /modelkit/app-models](#post-modelkitapp-models)). |
 | `alias` | `string` | No | Human-friendly model alias. |
 | `description` | `string` | No | Model description. |
-| `task` | `string` | No | Model task: `chat` (default), `embedding`, `asr`, `tts`, or `decision` (case-insensitive; `systemone` and `llm_decision` are accepted as aliases of `decision`). Any other value is rejected with `400`. |
-| `provider` | `string` | No | Provider identifier (default: `openai_compatible`). |
+| `task` | `string` | No | Model task: `chat` (default), `asr`, `tts`, `decision`, `image`, `video`, `music`, or `embedding` (case-insensitive; `systemone` and `llm_decision` are accepted as aliases of `decision`). Any other value is rejected with `400`. |
+| `endpointProtocol` | `string` | Yes | Canonical protocol path for the task, listed below. |
+| `provider` | `string` | By protocol | Upstream adapter. Required for images, video and music. |
+| `adapterSettings` | `object` | Workflow adapters | Write-only inline configuration with `workflow` and `inputs.prompt`. |
 | `input` | `string[]` | No | Input modalities (e.g. `["text"]`). Defaults per task; see [Decision models](#decision-models). |
 | `output` | `string[]` | No | Output modalities (e.g. `["text"]`). Defaults per task; see [Decision models](#decision-models). |
 | `capabilities` | `object` | No | Capability flags: `stream` (bool, default true), `tool_call` (bool, default false), `reasoning` (bool, default true). Forced to `false` for `decision`. |
-| `baseUrl` | `string` | No | Model endpoint base URL. |
+| `baseUrl` | `string` | Yes | Model endpoint base URL. |
 | `apiKey` | `string` | No | API key for authenticating with the model endpoint. |
 | `contextWindowSize` | `number` | No | Context window size. |
 | `maxOutputTokens` | `number` | No | Maximum number of tokens the model can generate in a single response. Only reported for chat models (`task` `chat`, the default): for other tasks the value is accepted but never returned. Reported back as `maxOutputTokens` by `GET /modelkit/models` and `GET /modelkit/app-models`. When not provided but `contextWindowSize` is set, the reported value equals `contextWindowSize` (it follows later `contextWindowSize` updates); omitted when both are absent. A non-numeric value is rejected with `400`. |
 | `appBundleId` | `string` | No | Bundle ID of the registering app. Optional on write: it is taken from the Bearer token, and if provided it must match the token's bundle. It cannot be changed afterwards. |
 | `appName` | `string` | No | Display name of the registering app. Defaults to `appBundleId`. |
+
+Registration and replacement require `name`, `baseUrl` and `endpointProtocol`. Records without a protocol are management-only until updated or registered again. Partial updates retain the declared route. Changing task requires a matching protocol. When changing upstream origin or provider, supply a new key if credentials are needed.
+
+| task | endpointProtocol | provider |
+| --- | --- | --- |
+| chat | `/v1/chat/completions` | `openai_compatible`, `openai`, `anthropic`, `deepseek`, `doubao`, `glm`, `hunyuan`, `kimi`, `mimo`, `minimax`, `qwen` |
+| chat | `/v1/responses` | `openai`, `deepseek`, `qwen`, `kimi`, `doubao`, `hunyuan` |
+| chat | `/v1/messages` | `anthropic`, `deepseek`, `qwen`, `glm`, `kimi`, `minimax`, `doubao`, `hunyuan` |
+| asr | `/v1/audio/transcriptions` | `openai` |
+| tts | `/v1/audio/speech` | `openai` |
+| decision | `/v1/systemone` | `jev` |
+| decision | `/v1/decisions` | `openai` |
+| image | `/api/v1/images` | `doubao`, `qwen`, `agnes`, `kling`, `vidu`, `minimax`, `comfyui`, `local-qwen-image`, `local-bonsai-image` |
+| video | `/api/v1/videos` | `doubao`, `qwen`, `agnes`, `kling`, `vidu`, `minimax`, `comfyui`, `local-minimax-h3` |
+| music | LiteVar OpenMusic `/v1/music` | `minimax`, `elevenlabs`, `acestep`, `mureka`, `lyria`, `minimax-local`, `stable-audio-3`, `yue2`, `magenta-rt2` |
+| embedding | `/v1/embeddings` | `openai` |
+
+For chat protocols, omitting `provider` selects the first adapter listed. Speech, decision and embedding protocols use the listed fixed provider. Image, video and music require an explicit provider. Supply `adapterSettings` for `comfyui`, `local-qwen-image` and `local-minimax-h3`.
 
 When listing app models, the response replaces `apiKey` with `hasApiKey`
 (boolean) to avoid exposing credentials.
@@ -2597,6 +2617,7 @@ Response: `200 OK` (`AppModelData[]`)
     "alias": "gpt-4o",
     "description": "OpenAI GPT-4o model",
     "task": "chat",
+    "endpointProtocol": "/v1/chat/completions",
     "provider": "openai_compatible",
     "input": ["text"],
     "output": ["text"],
@@ -2622,7 +2643,7 @@ Registers a model from a third-party app. The model will appear in
 `GET /modelkit/models` and can be accessed through the standard proxy routes.
 Requires a Bearer token (see [Authentication and ownership](#authentication-and-ownership)).
 
-Request body: see AppModelData schema above. `name` is required; the model `id`
+Request body: see AppModelData schema above. `name`, `baseUrl` and `endpointProtocol` are required; the model `id`
 is generated by the gateway and must not be supplied.
 
 The gateway derives the `id` as the first 12 hex characters of
@@ -2668,6 +2689,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
     "description": "OpenAI GPT-4o model",
     "appName": "My Example App",
     "task": "chat",
+    "endpointProtocol": "/v1/chat/completions",
     "provider": "openai_compatible",
     "input": ["text"],
     "output": ["text"],
@@ -2711,6 +2733,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
   -d '{
     "name": "Julia-1",
     "task": "decision",
+    "endpointProtocol": "/v1/systemone",
     "baseUrl": "http://127.0.0.1:8080",
     "apiKey": "sk-..."
   }'
@@ -2729,8 +2752,7 @@ rewritten to `Julia-1`.
 Updates an existing app-registered model. Requires the Bearer token of the
 model's owner. The `<id>` path parameter is the `id` returned at registration and
 is looked up only among the caller's own models. Only the fields provided in the request body are updated;
-omitted fields retain their current values. The `apiKey` field is only
-overwritten when a non-empty value is provided. `appBundleId` cannot be
+omitted fields retain their current values. Changing the provider or upstream origin clears the stored key unless a new `apiKey` is supplied. `appBundleId` cannot be
 changed (a different value is rejected with `400`).
 
 Renaming a model (changing `name`) requires the new `name` to be unused by the

@@ -209,6 +209,8 @@ bool _isChatTask(String? task, String type) {
 
 /// LLM model information
 class LlmModelInfo {
+  final String? endpointProtocol;
+  final String? adapterSettings;
   final String id;
   final String name;
   final String alias;
@@ -364,10 +366,15 @@ class LlmModelInfo {
     this.stream = true,
     this.reasoning = true,
     this.provider = 'openai',
+    this.endpointProtocol,
+    this.adapterSettings,
   });
 
   /// Whether this model is a remote model with its own endpoint.
   bool get isRemote => baseUrl != null && baseUrl!.isNotEmpty;
+
+  bool get isMediaGeneration =>
+      task == 'image' || task == 'video' || task == 'music';
 
   /// Source classification of a model (mutually exclusive), derived from the existing boolean fields in a fixed priority:
   ///
@@ -424,6 +431,7 @@ class LlmModelInfo {
     'source': source.wireName,
     if (task != null) 'task': task,
     'provider': provider,
+    if (endpointProtocol != null) 'endpointProtocol': endpointProtocol,
     if (inputModalities.isNotEmpty) 'input': inputModalities,
     if (outputModalities.isNotEmpty) 'output': outputModalities,
     'capabilities': {
@@ -529,6 +537,8 @@ class AppModelData {
   final String description;
   final String task;
   final String provider;
+  final String? endpointProtocol;
+  final String? adapterSettings;
   final List<String> inputModalities;
   final List<String> outputModalities;
   final bool stream;
@@ -567,6 +577,8 @@ class AppModelData {
     this.description = '',
     this.task = 'chat',
     this.provider = 'openai_compatible',
+    this.endpointProtocol,
+    this.adapterSettings,
     this.inputModalities = const ['text'],
     this.outputModalities = const ['text'],
     this.stream = true,
@@ -588,6 +600,7 @@ class AppModelData {
     'description': description,
     'task': task,
     'provider': provider,
+    if (endpointProtocol != null) 'endpointProtocol': endpointProtocol,
     'input': inputModalities,
     'output': outputModalities,
     'capabilities': {

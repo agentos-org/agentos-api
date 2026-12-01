@@ -18,10 +18,12 @@ void main(List<String> args) async {
   final ip = InternetAddress.anyIPv4;
 
   final serviceLocator = DefaultServiceLocator();
+  final port = int.parse(Platform.environment['PORT'] ?? '8888');
   const runtime = KernelRuntimeConfig();
   final bootstrapResult = await KernelBootstrap.createKernel(
     serviceLocator,
     runtime: runtime,
+    gatewayPort: port,
   );
   final kernelFuture = Future.value(bootstrapResult.kernelService);
   final liteAgentSdk = bootstrapResult.liteAgentSdk;
@@ -30,10 +32,10 @@ void main(List<String> args) async {
     serviceLocator: serviceLocator,
     kernelFuture: kernelFuture,
     liteAgentSdk: liteAgentSdk,
+    gatewayPort: port,
   );
 
   // For running in containers, we respect the PORT environment variable.
-  final port = int.parse(Platform.environment['PORT'] ?? '8888');
   final baseUrl =
       Platform.environment['AGENTOS_BASEURL'] ?? 'http://127.0.0.1:8888';
   final server = await serve(handler, ip, port);

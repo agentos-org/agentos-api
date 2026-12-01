@@ -1753,6 +1753,10 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `ALL /modelkit/tts/*` | 转发到自定义 TTS 上游路径 |
 | `ALL /modelkit/decision` | 转发到决策模型默认端点（`/systemone`，即上游 `/v1/systemone`） |
 | `ALL /modelkit/decision/*` | 转发到自定义决策模型上游路径 |
+| `POST /modelkit/decision/v1/decisions` | 调用声明 OpenAI Decisions 协议的自定义模型 |
+| `POST /modelkit/api/v1/images` | 按 OpenRouter 格式生成图片 |
+| `POST /modelkit/api/v1/videos` | 提交视频任务，从返回的 `polling_url` 查询进度，从 `unsigned_urls` 获取成品 |
+| `POST /modelkit/v1/music` | 提交 LiteVar OpenMusic 任务，按返回的 `Location` 轮询并下载音轨 |
 | `GET /modelkit/app-models` | 列出所有应用注册的模型 |
 | `POST /modelkit/app-models` | 第三方应用注册模型 |
 | `PUT /modelkit/app-models/<id>` | 更新应用注册的模型 |
@@ -1769,7 +1773,9 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `name` | `string` | 是 | 上游模型名称。对于远程模型，网关可能会在转发前将请求体中的 `model` 从 `id` 改写为该值。 |
 | `alias` | `string` | 是 | 便于展示的人类可读模型别名。 |
 | `description` | `string` | 是 | 来自 service locator 的模型说明。 |
-| `task` | `string` | 是 | `chat`、`embedding`、`asr`、`tts` 或 `decision`（决策模型，llama.cpp `/v1/systemone`）。 |
+| `task` | `string` | 是 | `chat`、`embedding`、`asr`、`tts`、`decision`、`image`、`video` 或 `music`。自定义模型和 App 可注册其中的媒体生成任务供调用方发现。App 沿用 `POST /modelkit/app-models`。这三个任务的默认输入均为 `text`，默认输出分别为 `image`、`video` 和 `audio`。ModelKit 按手工配置或 App 注册时声明的协议和供应商转发。 |
+| `endpointProtocol` | `string` | 否 | 手工配置或 App 注册时声明的接口协议路径，例如 `/v1/responses`。调用对应的 ModelKit 入口时传入稳定的模型 `id`。 |
+| `provider` | `string` | 否 | 已声明协议的模型使用的上游适配器。 |
 | `input` | `string[]` | 是 | 输入模态，例如 `text`、`image` 或 `audio`。多模态决策模型（如 Clef）支持 `image`。 |
 | `output` | `string[]` | 是 | 输出模态，例如 `text`、`audio` 或 `decisions`（决策模型）。 |
 | `capabilities` | `ModelCapabilities` | 是 | 能力标记。 |
@@ -1921,8 +1927,10 @@ ModelKit 的路径前缀用于选择任务。任务根路径会映射到默认�
 #### GET /modelkit/models
 
 以基于任务的 wire schema 列出可用模型。每个条目包含 `task`
-（`chat` / `embedding` / `asr` / `tts` / `decision`）、`input` / `output` 模态，以及
+（含对话、嵌入、语音、决策与媒体生成）、`input` / `output` 模态，以及
 `capabilities` 块（`vision`、`tool_call`、`stream`、`reasoning`）。
+已声明协议的手工模型和 App 模型使用保存的上游供应商、模型 ID 和密钥。请求协议不符时，网关在访问上游前返回 HTTP 400。手工模型的旧记录沿用原有路由。App 旧记录需补充协议后才可调用。
+
 其中 `id` 是网关用于路由和反查的唯一模型标识：本地 / 平台模型是 12 位 hash 风格，应用注册模型是
 注册时由网关生成的 hashid（见 [模型 ID 与寻址](#模型-id-与寻址)）。`name` 和
 `alias` 应视为展示或 provider metadata，而不是规范 ID。
@@ -2388,14 +2396,7 @@ curl -X POST http://localhost:8888/modelkit/decision \
 }
 ```
 
-`id` 字段是基于模型别名和名称构建的展示标签（alias 与 name 不同时格式为
-`alias (name)`，否则直接使用 alias 或 name）。`aliases` 数组同时包含 `name` 和
-`alias`，便于灵活反查。`meta.n_ctx` 在可用时携带上下文窗口大小。
-
-展示标签可能重名（例如两个应用各注册了一个叫 `gpt-4o` 的模型）。为了让客户端拿到的 `id`
-不会指向多个模型，只要某个标签在列表内重复出现，**所有**使用该标签的条目都会回退为模型的
-真实 `id`，其余条目保持展示标签不变。需要精确寻址时，
-请使用 `GET /modelkit/models` 返回的 `id`。
+已声明接口协议的对话模型使用稳定的模型 `id`，包括 App 注册的模型。其他对话模型使用展示标签（别名和上游名称不同时为 `alias (name)`），标签冲突时使用真实 ID。`aliases` 包含名称与别名，`meta.n_ctx` 在可用时返回上下文窗口大小。
 
 #### 应用模型注册 API
 
@@ -2440,17 +2441,37 @@ token 用于向本地网关标识应用身份；`POST /appkit/register` 本身�
 | `name` | `string` | 是 | 模型显示名称。对远程模型而言它就是上游模型名；ModelKit 会把请求里的 `model` 字段从 `id` 改写为该名称。同一应用注册的模型之间必须唯一；它与 `appBundleId` 共同决定 `id`（见 [POST /modelkit/app-models](#post-modelkitapp-models)）。 |
 | `alias` | `string` | 否 | 便于展示的模型别名。 |
 | `description` | `string` | 否 | 模型描述。 |
-| `task` | `string` | 否 | 模型任务：`chat`（默认）、`embedding`、`asr`、`tts` 或 `decision`（大小写不敏感；`systemone`、`llm_decision` 视为 `decision` 的别名）。其他取值返回 `400`。 |
-| `provider` | `string` | 否 | 提供商标识（默认：`openai_compatible`）。 |
+| `task` | `string` | 否 | 模型任务：`chat`（默认）、`asr`、`tts`、`decision`、`image`、`video`、`music` 或 `embedding`（大小写不敏感；`systemone`、`llm_decision` 视为 `decision` 的别名）。其他取值返回 `400`。 |
+| `endpointProtocol` | `string` | 是 | 与任务匹配的标准接口路径，见下表。 |
+| `provider` | `string` | 按协议 | 上游适配器。图片、视频和音乐必须传供应商 ID。 |
+| `adapterSettings` | `object` | 工作流适配器必填 | 内联工作流配置，含 `workflow` 和 `inputs.prompt`，仅用于写入。 |
 | `input` | `string[]` | 否 | 输入模态（例如 `["text"]`）。缺省值随 task 变化，见 [Decision 模型](#decision-模型)。 |
 | `output` | `string[]` | 否 | 输出模态（例如 `["text"]`）。缺省值随 task 变化，见 [Decision 模型](#decision-模型)。 |
 | `capabilities` | `object` | 否 | 能力标记：`stream`（bool，默认 true）、`tool_call`（bool，默认 false）、`reasoning`（bool，默认 true）。`decision` 下一律强制为 `false`。 |
-| `baseUrl` | `string` | 否 | 模型端点 base URL。 |
+| `baseUrl` | `string` | 是 | 模型端点 base URL。 |
 | `apiKey` | `string` | 否 | 模型端点的 API 密钥。 |
 | `contextWindowSize` | `number` | 否 | 上下文窗口大小。 |
 | `maxOutputTokens` | `number` | 否 | 单次响应可生成的最大 token 数。只对 chat 模型（`task` 为 `chat`，默认值）返回：其它任务可以传，但不会对外返回。会通过 `GET /modelkit/models` 和 `GET /modelkit/app-models` 以 `maxOutputTokens` 返回。未提供但设置了 `contextWindowSize` 时，返回值与 `contextWindowSize` 相同（之后更新 `contextWindowSize`，返回值也随之变化）；两者都没有时省略。值不是数字时返回 `400`。 |
 | `appBundleId` | `string` | 否 | 注册应用的 bundle ID。写入时可省略：取自 Bearer token；若提供则必须与 token 所属 bundle 一致，且注册后不可更改。 |
 | `appName` | `string` | 否 | 注册应用的显示名称，默认为 `appBundleId`。 |
+
+注册和同名替换必须提供 `name`、`baseUrl` 和 `endpointProtocol`。缺少协议的旧记录仅在管理列表中可见，App 重新注册后即可调用。局部更新沿用已声明的协议；更改任务时必须提供匹配的协议。更换供应商或上游源地址时，如需认证，须一并提交新密钥。
+
+| task | endpointProtocol | provider |
+| --- | --- | --- |
+| chat | `/v1/chat/completions` | `openai_compatible`, `openai`, `anthropic`, `deepseek`, `doubao`, `glm`, `hunyuan`, `kimi`, `mimo`, `minimax`, `qwen` |
+| chat | `/v1/responses` | `openai`, `deepseek`, `qwen`, `kimi`, `doubao`, `hunyuan` |
+| chat | `/v1/messages` | `anthropic`, `deepseek`, `qwen`, `glm`, `kimi`, `minimax`, `doubao`, `hunyuan` |
+| asr | `/v1/audio/transcriptions` | `openai` |
+| tts | `/v1/audio/speech` | `openai` |
+| decision | `/v1/systemone` | `jev` |
+| decision | `/v1/decisions` | `openai` |
+| image | `/api/v1/images` | `doubao`, `qwen`, `agnes`, `kling`, `vidu`, `minimax`, `comfyui`, `local-qwen-image`, `local-bonsai-image` |
+| video | `/api/v1/videos` | `doubao`, `qwen`, `agnes`, `kling`, `vidu`, `minimax`, `comfyui`, `local-minimax-h3` |
+| music | LiteVar OpenMusic `/v1/music` | `minimax`, `elevenlabs`, `acestep`, `mureka`, `lyria`, `minimax-local`, `stable-audio-3`, `yue2`, `magenta-rt2` |
+| embedding | `/v1/embeddings` | `openai` |
+
+对话协议省略 `provider` 时采用表中首项。语音、决策和嵌入采用对应的固定供应商。图片、视频和音乐需显式传入供应商。使用 `comfyui`、`local-qwen-image` 或 `local-minimax-h3` 时，还需提供 `adapterSettings`。
 
 列出应用模型时，响应中会用 `hasApiKey`（boolean）替代 `apiKey`，避免暴露凭证。
 
@@ -2487,6 +2508,7 @@ decision 的注册请求做归一化，无论调用方传入什么：
     "alias": "gpt-4o",
     "description": "OpenAI GPT-4o model",
     "task": "chat",
+    "endpointProtocol": "/v1/chat/completions",
     "provider": "openai_compatible",
     "input": ["text"],
     "output": ["text"],
@@ -2511,7 +2533,7 @@ decision 的注册请求做归一化，无论调用方传入什么：
 第三方应用注册模型。注册后的模型会出现在 `GET /modelkit/models` 中，
 并可通过标准代理路由访问。需要 Bearer token（见[认证与归属](#认证与归属)）。
 
-请求体：参见上方 AppModelData schema。`name` 为必填；模型 `id` 由网关生成，不需要传入。
+请求体：参见上方 AppModelData schema。`name`、`baseUrl` 和 `endpointProtocol` 为必填；模型 `id` 由网关生成，不需要传入。
 
 网关把 `sha256("<bundleId>:<name>")`（`name` 去掉首尾空白，区分大小写）的前 12 位 hex 作为 `id`，
 并在响应中返回。调用方应保存它：既用于维护该模型（`PUT` / `DELETE` / `toggle`），也在请求里把
@@ -2546,6 +2568,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
     "description": "OpenAI GPT-4o model",
     "appName": "My Example App",
     "task": "chat",
+    "endpointProtocol": "/v1/chat/completions",
     "provider": "openai_compatible",
     "input": ["text"],
     "output": ["text"],
@@ -2588,6 +2611,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
   -d '{
     "name": "Julia-1",
     "task": "decision",
+    "endpointProtocol": "/v1/systemone",
     "baseUrl": "http://127.0.0.1:8080",
     "apiKey": "sk-..."
   }'
@@ -2604,7 +2628,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
 
 更新已注册的应用模型，需要携带该模型所属 bundle 的 Bearer token。路径参数 `<id>` 是
 注册时返回的 `id`，只会在调用方自己的模型中查找。仅更新请求体中提供的
-字段；未提供的字段保留当前值。`apiKey` 只在传入非空值时才会覆盖。`appBundleId` 不可更改
+字段；未提供的字段保留当前值。更换上游来源或供应商时会清除原密钥，可通过 `apiKey` 提供新密钥。`appBundleId` 不可更改
 （传入不同的值返回 `400`）。
 
 重命名（修改 `name`）要求新的 `name` 没有被该应用的其他模型使用，否则请求返回 `409` 且模型

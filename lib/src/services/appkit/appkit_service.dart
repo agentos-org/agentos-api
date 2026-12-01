@@ -38,6 +38,10 @@ class AppKitService {
       StreamController<AppKitToolEventSubscriptionChange>.broadcast();
 
   final _appOfflineController = StreamController<String>.broadcast();
+  final _appConnectivityController = StreamController<void>.broadcast();
+
+  /// A bundle became subscribed or lost its current subscription.
+  Stream<void> get appConnectivityChanges => _appConnectivityController.stream;
 
   /// Stream of bundleIds that have gone offline (SSE disconnected).
   Stream<String> get appOfflineStream =>
@@ -223,7 +227,8 @@ class AppKitService {
 
     final bundleId = registered.bundleId;
     final existing = _subscribers[bundleId];
-    if (existing != null && !existing.isClosed) {
+    final wasOnline = existing != null && !existing.isClosed;
+    if (wasOnline) {
       _subscriptionEnded(bundleId, existing, replacing: true);
       existing.close();
     }
@@ -281,6 +286,7 @@ class AppKitService {
 
     _subscribers[bundleId] = controller;
     _activeSubscriptions[bundleId] = currentSubscription;
+    if (!wasOnline) _appConnectivityController.add(null);
     return controller.stream;
   }
 
@@ -301,6 +307,7 @@ class AppKitService {
     if (subscription != null) _subscriptionClosedController.add(subscription);
     if (!replacing) {
       _appOfflineController.add(bundleId);
+      _appConnectivityController.add(null);
       _appKitLogger.info('AppKitService: app went offline: $bundleId');
     }
   }

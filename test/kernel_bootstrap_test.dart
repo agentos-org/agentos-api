@@ -1,4 +1,5 @@
 import 'package:agentos_api/src/locator.dart';
+import 'package:agentos_api/src/services/modelkit/custom_model_endpoint.dart';
 import 'package:agentos_api/src/services/kernel/kernel_bootstrap.dart';
 import 'package:agentos_kernel/agentos_kernel.dart'
     show KernelLlmModel, KernelService;
@@ -88,6 +89,60 @@ void main() {
     expect(result.liteAgentSdk.dio.options.baseUrl, locator.liteagentBaseUrl);
     expect(result.liteAgentSdk.sseService.baseUrl, locator.liteagentBaseUrl);
     expect(kernel.updatedLiteAgentSdk, isNotNull);
+  });
+
+  test('registered agents use ModelKit on its bound port and keep upstream credentials in the gateway', () async {
+    final kernel = _FakeKernelService();
+    final bootstrap = KernelBootstrapResult(
+      kernelService: kernel,
+      gatewayPort: 4567,
+      liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:9527/api/v1'),
+    );
+    final locator = _FakeServiceLocator(
+      models: [
+        for (final endpoint in [
+          CustomModelEndpoint.chat,
+          CustomModelEndpoint.messages,
+          CustomModelEndpoint.responses,
+        ])
+          LlmModelInfo(
+            id: 'id-${endpoint.name}',
+            name: 'vendor-${endpoint.name}',
+            alias: 'display',
+            isCustom: true,
+            endpointProtocol: endpoint.path,
+            task: 'chat',
+            type: 'text',
+            provider: 'qwen',
+            baseUrl: 'https://private.example',
+            apiKey: 'stored-only',
+            description: '',
+            parameters: '',
+            paramsB: 0,
+            quantization: '',
+            sizeGB: 0,
+            minRAMGB: 0,
+            downloadUrl: '',
+            tags: [],
+            repoId: '',
+          ),
+      ],
+    );
+    expect(await bootstrap.syncLlmModelsFromServiceLocator(locator), isTrue);
+    expect(kernel.updatedModels!.map((m) => m.model), [
+      'id-chat',
+      'id-messages',
+      'id-responses',
+    ]);
+    for (final model in kernel.updatedModels!) {
+      expect(Uri.parse(model.baseUrl).port, 4567);
+      expect(model.apiKey, isEmpty);
+    }
+    expect(kernel.updatedModels![1].provider, 'anthropic');
+    expect(
+      kernel.updatedModels![2].baseUrl,
+      endsWith('/modelkit/agent/responses/v1'),
+    );
   });
 
   test('syncLlmModelsFromServiceLocator updates kernel models', () async {
