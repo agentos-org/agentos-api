@@ -36,7 +36,7 @@ enum CustomModelEndpoint {
   // registries are private in 0.4.0 and are checked by the gateway constructors.
   List<String> get vendors => switch (this) {
     chat => ['openai_compatible', ...lite.channelAdapterMapper.keys],
-    responses => lite.responsesAdapterMapper.keys.toList(),
+    responses => ['openai_compatible', ...lite.responsesAdapterMapper.keys],
     messages => lite.messagesAdapterMapper.keys.toList(),
     images => const [
       'doubao',
@@ -72,6 +72,9 @@ enum CustomModelEndpoint {
     ],
     _ => const [],
   };
+
+  bool supportsVendor(String vendor) =>
+      vendors.isEmpty ? vendor == fixedVendor : vendors.contains(vendor);
 
   String get fixedVendor => this == systemone ? 'jev' : 'openai';
 
@@ -137,12 +140,19 @@ enum CustomModelEndpoint {
 
 extension RegisteredAgentEndpoint on LlmModelInfo {
   bool get hasDeclaredEndpoint =>
-      (isCustom || isAppModel) && endpointProtocol != null;
+      (isCustom || isAppModel) && modelEndpoints.isNotEmpty;
+
+  Iterable<CustomModelEndpoint> get declaredEndpoints => modelEndpoints
+      .map(CustomModelEndpoint.parse)
+      .whereType<CustomModelEndpoint>()
+      .where((endpoint) => endpoint.task == task);
 
   CustomModelEndpoint? get agentEndpoint {
-    final endpoint = CustomModelEndpoint.parse(endpointProtocol);
-    return hasDeclaredEndpoint && task == 'chat' && endpoint?.task == task
-        ? endpoint
-        : null;
+    if (!hasDeclaredEndpoint || task != 'chat') return null;
+    final endpoints = declaredEndpoints;
+    if (endpoints.contains(CustomModelEndpoint.chat)) {
+      return CustomModelEndpoint.chat;
+    }
+    return endpoints.firstOrNull;
   }
 }

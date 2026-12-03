@@ -245,19 +245,19 @@ class ModelClient {
     RegisteredModelRelay? registered;
     if (resolvedModel != null &&
         (resolvedModel.hasDeclaredEndpoint || resolvedModel.isAppModel)) {
-      final endpoint = CustomModelEndpoint.parse(
-        resolvedModel.endpointProtocol,
-      );
-      if (endpoint == null ||
-          endpoint.task != resolvedModel.task ||
-          !endpoint.accepts(task.name, path)) {
+      final endpoints = resolvedModel.declaredEndpoints;
+      final endpoint = endpoints
+          .where((entry) => entry.accepts(task.name, path))
+          .firstOrNull;
+      if (endpoint == null) {
+        final paths = endpoints.map((entry) => entry.gatewayPath).join(', ');
         return _gatewayErrorResponse(
           task: task,
           protocol: protocol,
           statusCode: 400,
-          message: endpoint == null
+          message: paths.isEmpty
               ? 'Model "${resolvedModel.id}" has no supported endpoint protocol.'
-              : 'Model "${resolvedModel.id}" requires ${endpoint.gatewayPath}.',
+              : 'Model "${resolvedModel.id}" requires one of: $paths.',
           type: 'invalid_request_error',
           code: 'unsupported_protocol',
         );

@@ -1833,7 +1833,7 @@ kernel default LLM configuration.
 | `alias` | `string` | Yes | Human-friendly model alias. |
 | `description` | `string` | Yes | Model description from the service locator. |
 | `task` | `string` | Yes | `chat`, `embedding`, `asr`, `tts`, `decision`, `image`, `video`, or `music`. |
-| `endpointProtocol` | `string` | No | For a manually configured or app-registered model, its declared protocol path (for example `/v1/responses`). Call its matching ModelKit endpoint with the stable model `id`. |
+| `modelEndpoints` | `string[]` | No | Protocol paths available for this model binding, for example `["/v1/chat/completions", "/v1/responses"]`. Call its matching ModelKit endpoint with the stable model `id`. |
 | `provider` | `string` | No | Upstream adapter for a model with a declared protocol. |
 | `input` | `string[]` | Yes | Input modalities, such as `text`, `image`, or `audio`. Multimodal decision models (such as Clef) accept `image`. |
 | `output` | `string[]` | Yes | Output modalities, such as `text`, `audio`, or `decisions` (decision models). |
@@ -2006,7 +2006,7 @@ Lists available models in the task-oriented wire schema. Each entry carries
 Custom and app registrations support `image`, `video`, and `music` for discovery.
 Apps use the existing `POST /modelkit/app-models` endpoint. The default input is
 `text`, and the default outputs are `image`, `video`, and `audio`, respectively.
-For manual and app-registered models with a declared protocol, ModelKit uses the saved adapter, upstream model and credentials. Calling a different protocol returns HTTP 400 before an upstream request. The chat, ASR, TTS, decision and embedding paths use the `/modelkit/<task>` prefix. Image, video and music use the routes above. For existing custom records without `endpointProtocol`, the legacy routing rules still apply. App records without a protocol are excluded from discovery.
+For manual and app-registered models with a declared protocol, ModelKit uses the saved adapter, upstream model and credentials. Calling a different protocol returns HTTP 400 before an upstream request. The chat, ASR, TTS, decision and embedding paths use the `/modelkit/<task>` prefix. Image, video and music use the routes above. For existing custom records without `modelEndpoints`, the legacy routing rules still apply. App records without a protocol are excluded from discovery.
 `id` is the unique model identifier used by the gateway for routing and lookup:
 a 12-character hash-style ID for local / platform models, and the hashid the
 gateway generated at registration for app-registered models (see
@@ -2547,7 +2547,7 @@ is rejected with `400` rather than silently ignored.
 | `alias` | `string` | No | Human-friendly model alias. |
 | `description` | `string` | No | Model description. |
 | `task` | `string` | No | Model task: `chat` (default), `asr`, `tts`, `decision`, `image`, `video`, `music`, or `embedding` (case-insensitive; `systemone` and `llm_decision` are accepted as aliases of `decision`). Any other value is rejected with `400`. |
-| `endpointProtocol` | `string` | Yes | Canonical protocol path for the task, listed below. |
+| `modelEndpoints` | `string[]` | Yes | Non-empty list of canonical paths for the task. The configured provider must support every path. |
 | `provider` | `string` | By protocol | Upstream adapter. Required for images, video and music. |
 | `adapterSettings` | `object` | Workflow adapters | Write-only inline configuration with `workflow` and `inputs.prompt`. |
 | `input` | `string[]` | No | Input modalities (e.g. `["text"]`). Defaults per task; see [Decision models](#decision-models). |
@@ -2560,9 +2560,11 @@ is rejected with `400` rather than silently ignored.
 | `appBundleId` | `string` | No | Bundle ID of the registering app. Optional on write: it is taken from the Bearer token, and if provided it must match the token's bundle. It cannot be changed afterwards. |
 | `appName` | `string` | No | Display name of the registering app. Defaults to `appBundleId`. |
 
-Registration and replacement require `name`, `baseUrl` and `endpointProtocol`. Records without a protocol are management-only until updated or registered again. Partial updates retain the declared route. Changing task requires a matching protocol. When changing upstream origin or provider, supply a new key if credentials are needed.
+Registration and replacement require `name`, `baseUrl` and `modelEndpoints`. Records without a protocol are management-only until updated or registered again. Partial updates retain the declared route. Changing task requires a matching protocol. When changing upstream origin or provider, supply a new key if credentials are needed.
 
-| task | endpointProtocol | provider |
+The gateway accepts the legacy `endpointProtocol` property during migration. New registrations should send `modelEndpoints`.
+
+| task | modelEndpoints | provider |
 | --- | --- | --- |
 | chat | `/v1/chat/completions` | `openai_compatible`, `openai`, `anthropic`, `deepseek`, `doubao`, `glm`, `hunyuan`, `kimi`, `mimo`, `minimax`, `qwen` |
 | chat | `/v1/responses` | `openai`, `deepseek`, `qwen`, `kimi`, `doubao`, `hunyuan` |
@@ -2617,7 +2619,7 @@ Response: `200 OK` (`AppModelData[]`)
     "alias": "gpt-4o",
     "description": "OpenAI GPT-4o model",
     "task": "chat",
-    "endpointProtocol": "/v1/chat/completions",
+    "modelEndpoints": ["/v1/chat/completions"],
     "provider": "openai_compatible",
     "input": ["text"],
     "output": ["text"],
@@ -2643,7 +2645,7 @@ Registers a model from a third-party app. The model will appear in
 `GET /modelkit/models` and can be accessed through the standard proxy routes.
 Requires a Bearer token (see [Authentication and ownership](#authentication-and-ownership)).
 
-Request body: see AppModelData schema above. `name`, `baseUrl` and `endpointProtocol` are required; the model `id`
+Request body: see AppModelData schema above. `name`, `baseUrl` and `modelEndpoints` are required; the model `id`
 is generated by the gateway and must not be supplied.
 
 The gateway derives the `id` as the first 12 hex characters of
@@ -2689,7 +2691,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
     "description": "OpenAI GPT-4o model",
     "appName": "My Example App",
     "task": "chat",
-    "endpointProtocol": "/v1/chat/completions",
+    "modelEndpoints": ["/v1/chat/completions"],
     "provider": "openai_compatible",
     "input": ["text"],
     "output": ["text"],
@@ -2733,7 +2735,7 @@ curl -X POST http://localhost:8888/modelkit/app-models \
   -d '{
     "name": "Julia-1",
     "task": "decision",
-    "endpointProtocol": "/v1/systemone",
+    "modelEndpoints": ["/v1/systemone"],
     "baseUrl": "http://127.0.0.1:8080",
     "apiKey": "sk-..."
   }'

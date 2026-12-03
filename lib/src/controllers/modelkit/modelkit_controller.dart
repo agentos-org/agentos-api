@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io' show Directory;
 
-import 'package:agentos_kernel/agentos_kernel.dart';
+import 'package:agentos_kernel/agentos_kernel.dart' show KernelService;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -123,6 +123,23 @@ class ModelKitController {
     };
   }
 
+  List<String> _catalogEndpoints(LlmModelInfo model, ModelTask task) {
+    if (model.modelEndpoints.isNotEmpty) return model.modelEndpoints;
+    final endpoint = switch (task) {
+      ModelTask.chat
+          when model.source == LlmModelSource.platform &&
+              model.provider == 'anthropic' =>
+        CustomModelEndpoint.messages,
+      ModelTask.chat => CustomModelEndpoint.chat,
+      ModelTask.embedding => CustomModelEndpoint.embeddings,
+      ModelTask.asr => CustomModelEndpoint.transcriptions,
+      ModelTask.tts => CustomModelEndpoint.speech,
+      ModelTask.decision => CustomModelEndpoint.systemone,
+      ModelTask.image || ModelTask.video || ModelTask.music => null,
+    };
+    return endpoint == null ? const [] : [endpoint.path];
+  }
+
   /// Lists models in the **task-oriented ModelKit wire schema**.
   ///
   /// Each entry carries a ModelKit `task`,
@@ -144,10 +161,14 @@ class ModelKitController {
           'alias': model.alias,
           'description': model.description,
           'task': task.wireName,
+          'modelEndpoints': _catalogEndpoints(model, task),
           if (model.hasDeclaredEndpoint) ...{
-            'endpointProtocol': model.endpointProtocol,
             'provider': model.provider,
-          },
+            'endpointProtocol': model.endpointProtocol,
+          } else if (model.source == LlmModelSource.platform &&
+              task == ModelTask.chat &&
+              model.provider == 'anthropic')
+            'endpointProtocol': CustomModelEndpoint.messages.path,
           'input': model.inputModalities.isNotEmpty
               ? model.inputModalities
               : _defaultInputs(task, vision: model.vision),
@@ -215,7 +236,7 @@ class ModelKitController {
         models: chatModels,
         labels: [
           for (final model in chatModels)
-            model.endpointProtocol != null ? model.id : _menuModelLabel(model),
+            model.hasDeclaredEndpoint ? model.id : _menuModelLabel(model),
         ],
       );
 
@@ -229,7 +250,11 @@ class ModelKitController {
             'created': created,
             'owned_by': chatModels[i].provider,
             'meta': <String, dynamic>{
-              if (chatModels[i].endpointProtocol != null)
+              'modelEndpoints': _catalogEndpoints(
+                chatModels[i],
+                ModelTask.chat,
+              ),
+              if (chatModels[i].hasDeclaredEndpoint)
                 'endpointProtocol': chatModels[i].endpointProtocol,
               if (chatModels[i].contextWindowSize != null)
                 'n_ctx': chatModels[i].contextWindowSize,
@@ -599,7 +624,7 @@ class ModelKitController {
           description: _optionalString(body, 'description') ?? '',
           task: task.name,
           provider: route.vendor,
-          endpointProtocol: route.endpoint.path,
+          modelEndpoints: route.paths,
           adapterSettings: route.settings,
           inputModalities: inputs,
           outputModalities: outputs,
@@ -721,7 +746,7 @@ class ModelKitController {
               _optionalString(body, 'description') ?? existing.description,
           task: task.name,
           provider: route.vendor,
-          endpointProtocol: route.endpoint.path,
+          modelEndpoints: route.paths,
           adapterSettings: route.settings,
           inputModalities: inputs,
           outputModalities: outputs,
@@ -1019,27 +1044,42 @@ class ModelKitController {
     return result;
   }
 
-  static ({
-    CustomModelEndpoint endpoint,
-    String vendor,
-    String baseUrl,
-    String? settings,
-  })
+  static ({List<String> paths, String vendor, String baseUrl, String? settings})
   _appRoute(
     Map<String, dynamic> body,
     ModelTask task, {
     AppModelData? existing,
   }) {
-    final path = body.containsKey('endpointProtocol')
-        ? _optionalString(body, 'endpointProtocol')
-        : existing?.endpointProtocol;
-    final endpoint = CustomModelEndpoint.parse(path);
-    if (endpoint == null || endpoint.task != task.name) {
-      throw _AppModelRequestException(
+    final rawPaths = switch (body) {
+      {'modelEndpoints': final Object? value} => value,
+      {'endpointProtocol': final Object? value} => [value],
+      _ => existing?.modelEndpoints,
+    };
+    if (rawPaths is! List || rawPaths.isEmpty) {
+      throw const _AppModelRequestException(
         400,
-        'endpointProtocol must be a supported path for ${task.name}',
+        'modelEndpoints must be a non-empty array of endpoint paths',
       );
     }
+    final endpoints = <CustomModelEndpoint>{};
+    for (final path in rawPaths) {
+      final endpoint = CustomModelEndpoint.parse(
+        path is String ? path.trim() : null,
+      );
+      if (endpoint == null || endpoint.task != task.name) {
+        throw _AppModelRequestException(
+          400,
+          'modelEndpoints must contain supported paths for ${task.name}',
+        );
+      }
+      endpoints.add(endpoint);
+    }
+    final paths = endpoints
+        .map((endpoint) => endpoint.path)
+        .toList(growable: false);
+    final primary = endpoints.contains(CustomModelEndpoint.chat)
+        ? CustomModelEndpoint.chat
+        : endpoints.first;
     final baseUrl = _optionalString(body, 'baseUrl') ?? existing?.baseUrl ?? '';
     if (!CustomModelEndpoint.validBaseUrl(baseUrl)) {
       throw const _AppModelRequestException(
@@ -1047,34 +1087,34 @@ class ModelKitController {
         'A valid HTTP(S) baseUrl is required',
       );
     }
-    final vendors = endpoint.vendors;
-    final defaultVendor = switch (endpoint) {
+    final defaultVendor = switch (primary) {
       CustomModelEndpoint.chat => 'openai_compatible',
       CustomModelEndpoint.responses => 'openai',
       CustomModelEndpoint.messages => 'anthropic',
-      _ => vendors.isEmpty ? endpoint.fixedVendor : '',
+      _ => primary.vendors.isEmpty ? primary.fixedVendor : '',
     };
+    final existingVendor = existing?.provider;
     final vendor =
         _optionalString(body, 'provider') ??
-        (existing?.endpointProtocol == endpoint.path
-            ? existing?.provider
+        (existingVendor != null &&
+                endpoints.every((e) => e.supportsVendor(existingVendor))
+            ? existingVendor
             : null) ??
         defaultVendor;
-    if (!(vendors.isEmpty
-        ? vendor == endpoint.fixedVendor
-        : vendors.contains(vendor))) {
+    if (!endpoints.every((endpoint) => endpoint.supportsVendor(vendor))) {
       throw _AppModelRequestException(
         400,
-        'Select a supported provider for ${endpoint.path}',
+        'Select a provider that supports ${paths.join(', ')}',
       );
     }
     final supplied = body['adapterSettings'];
     String? settings;
     if (CustomModelEndpoint.needsWorkflow(vendor)) {
       if (!body.containsKey('adapterSettings') &&
-          existing?.provider == vendor &&
-          existing?.endpointProtocol == endpoint.path) {
-        settings = existing?.adapterSettings;
+          existing != null &&
+          existing.provider == vendor &&
+          existing.modelEndpoints.contains(primary.path)) {
+        settings = existing.adapterSettings;
       } else if (CustomModelEndpoint.validWorkflow(supplied)) {
         settings = jsonEncode(supplied);
       }
@@ -1090,12 +1130,7 @@ class ModelKitController {
         'adapterSettings is not supported for $vendor',
       );
     }
-    return (
-      endpoint: endpoint,
-      vendor: vendor,
-      baseUrl: baseUrl,
-      settings: settings,
-    );
+    return (paths: paths, vendor: vendor, baseUrl: baseUrl, settings: settings);
   }
 
   static String _nonEmptyOr(String? value, String fallback) =>

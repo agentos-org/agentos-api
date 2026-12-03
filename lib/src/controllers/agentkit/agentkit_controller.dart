@@ -1215,8 +1215,7 @@ class AgentKitController {
     }
 
     final endpoint = matched.agentEndpoint;
-    if ((matched.isAppModel || matched.endpointProtocol != null) &&
-        endpoint == null)
+    if ((matched.isAppModel || matched.hasDeclaredEndpoint) && endpoint == null)
       return null;
     final baseUrl =
         endpoint?.agentBaseUrl(gatewayPort) ??

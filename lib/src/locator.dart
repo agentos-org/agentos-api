@@ -176,7 +176,13 @@ List<T> sortByBillingType<T>(
 bool _isChatTask(String? task, String type) {
   final taskName = task?.trim().toLowerCase();
   if (taskName != null &&
-      const {'chat', 'embedding', 'asr', 'tts', 'decision'}.contains(taskName)) {
+      const {
+        'chat',
+        'embedding',
+        'asr',
+        'tts',
+        'decision',
+      }.contains(taskName)) {
     return taskName == 'chat';
   }
   final normalized = type.trim().toLowerCase();
@@ -209,7 +215,17 @@ bool _isChatTask(String? task, String type) {
 
 /// LLM model information
 class LlmModelInfo {
-  final String? endpointProtocol;
+  final List<String>? _modelEndpoints;
+  final String? _legacyEndpoint;
+
+  List<String> get modelEndpoints =>
+      _modelEndpoints ?? [if (_legacyEndpoint case final String path) path];
+
+  /// Compatibility with callers that still read a single protocol.
+  String? get endpointProtocol =>
+      modelEndpoints.contains('/v1/chat/completions')
+      ? '/v1/chat/completions'
+      : modelEndpoints.firstOrNull;
   final String? adapterSettings;
   final String id;
   final String name;
@@ -366,9 +382,10 @@ class LlmModelInfo {
     this.stream = true,
     this.reasoning = true,
     this.provider = 'openai',
-    this.endpointProtocol,
+    this._modelEndpoints,
+    String? endpointProtocol,
     this.adapterSettings,
-  });
+  }) : _legacyEndpoint = endpointProtocol;
 
   /// Whether this model is a remote model with its own endpoint.
   bool get isRemote => baseUrl != null && baseUrl!.isNotEmpty;
@@ -431,6 +448,7 @@ class LlmModelInfo {
     'source': source.wireName,
     if (task != null) 'task': task,
     'provider': provider,
+    'modelEndpoints': modelEndpoints,
     if (endpointProtocol != null) 'endpointProtocol': endpointProtocol,
     if (inputModalities.isNotEmpty) 'input': inputModalities,
     if (outputModalities.isNotEmpty) 'output': outputModalities,
@@ -537,7 +555,17 @@ class AppModelData {
   final String description;
   final String task;
   final String provider;
-  final String? endpointProtocol;
+  final List<String>? _modelEndpoints;
+  final String? _legacyEndpoint;
+
+  List<String> get modelEndpoints =>
+      _modelEndpoints ?? [if (_legacyEndpoint case final String path) path];
+
+  /// Compatibility with callers that still read a single protocol.
+  String? get endpointProtocol =>
+      modelEndpoints.contains('/v1/chat/completions')
+      ? '/v1/chat/completions'
+      : modelEndpoints.firstOrNull;
   final String? adapterSettings;
   final List<String> inputModalities;
   final List<String> outputModalities;
@@ -566,6 +594,7 @@ class AppModelData {
     if (task.trim().toLowerCase() != 'chat') return null;
     return maxOutputTokens ?? contextSize;
   }
+
   final bool isDisabled;
   final String appBundleId;
   final String appName;
@@ -577,7 +606,8 @@ class AppModelData {
     this.description = '',
     this.task = 'chat',
     this.provider = 'openai_compatible',
-    this.endpointProtocol,
+    this._modelEndpoints,
+    String? endpointProtocol,
     this.adapterSettings,
     this.inputModalities = const ['text'],
     this.outputModalities = const ['text'],
@@ -591,7 +621,7 @@ class AppModelData {
     this.isDisabled = false,
     required this.appBundleId,
     this.appName = '',
-  });
+  }) : _legacyEndpoint = endpointProtocol;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -600,6 +630,7 @@ class AppModelData {
     'description': description,
     'task': task,
     'provider': provider,
+    'modelEndpoints': modelEndpoints,
     if (endpointProtocol != null) 'endpointProtocol': endpointProtocol,
     'input': inputModalities,
     'output': outputModalities,

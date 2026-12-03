@@ -33,7 +33,7 @@ Future<Response> sendAgentResponses(Request request, ModelClient client) async {
     ).model;
     if (model == null ||
         !model.hasDeclaredEndpoint ||
-        model.endpointProtocol != CustomModelEndpoint.responses.path) {
+        !model.declaredEndpoints.contains(CustomModelEndpoint.responses)) {
       throw const FormatException(
         'This agent model requires a registered Responses endpoint.',
       );

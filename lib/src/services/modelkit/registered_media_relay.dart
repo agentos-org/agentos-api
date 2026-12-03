@@ -53,7 +53,7 @@ class RegisteredMediaRelay {
           (m) =>
               m.hasDeclaredEndpoint &&
               m.isRemote &&
-              m.endpointProtocol == endpoint.path &&
+              m.modelEndpoints.contains(endpoint.path) &&
               m.task == endpoint.task &&
               endpoint.vendors.contains(m.provider),
         )
@@ -81,8 +81,7 @@ class RegisteredMediaRelay {
           return _error(404, 'model_not_found', 'Unknown model.');
         }
         if (!registered.contains(model)) {
-          final required = CustomModelEndpoint.parse(model.endpointProtocol)
-              ?.gatewayPath;
+          final required = model.declaredEndpoints.firstOrNull?.gatewayPath;
           return _error(
             400,
             'unsupported_protocol',

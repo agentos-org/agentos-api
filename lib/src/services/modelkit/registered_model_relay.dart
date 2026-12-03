@@ -60,9 +60,7 @@ class RegisteredModelRelay {
       CustomModelEndpoint.chat => lite.channelAdapterMapper[vendor],
       _ => lite.channelAdapterMapper['openai'],
     };
-    if (adapter == null ||
-        (endpoint.vendors.isNotEmpty &&
-            !endpoint.vendors.contains(model.provider))) {
+    if (adapter == null || !endpoint.supportsVendor(model.provider)) {
       throw FormatException(
         'Adapter ${model.provider} does not support ${endpoint.path}.',
       );

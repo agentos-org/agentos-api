@@ -84,6 +84,7 @@ void relayTests(bool isApp) {
     String provider, {
     String? key = 'stored-key',
     String prefix = '',
+    List<String>? modelEndpoints,
   }) {
     final m = LlmModelInfo(
       id: 'id-${endpoint.name}',
@@ -91,7 +92,7 @@ void relayTests(bool isApp) {
       alias: 'alias-${endpoint.name}',
       task: endpoint.task,
       type: endpoint.task,
-      endpointProtocol: endpoint.path,
+      modelEndpoints: modelEndpoints ?? [endpoint.path],
       provider: provider,
       isCustom: !isApp,
       isAppModel: isApp,
@@ -238,18 +239,41 @@ void relayTests(bool isApp) {
     },
   );
 
+  test('one model binding routes Chat and Responses by request path', () async {
+    const chat = CustomModelEndpoint.chat;
+    const responses = CustomModelEndpoint.responses;
+    final m = register(
+      chat,
+      'openai_compatible',
+      modelEndpoints: [chat.path, responses.path],
+    );
+    for (final endpoint in [chat, responses]) {
+      final result = await post(endpoint.gatewayPath, {
+        'model': m.id,
+        if (endpoint == chat)
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        if (endpoint == responses) 'input': 'hi',
+      });
+      expect(result.statusCode, 200, reason: result.body);
+      expect(seen.last.uri.path, endpoint.path);
+      expect(jsonDecode(utf8.decode(seen.last.bytes))['model'], m.name);
+    }
+  });
+
   test('model catalog publishes stable ids and declared protocols', () async {
     final m = register(CustomModelEndpoint.responses, 'openai');
     final external = await http.get(root.resolve('/modelkit/models'));
     expect(
-      (jsonDecode(external.body) as List).single['endpointProtocol'],
-      m.endpointProtocol,
+      (jsonDecode(external.body) as List).single['modelEndpoints'],
+      m.modelEndpoints,
     );
     final chat = json(
       await http.get(root.resolve('/modelkit/chat/v1/models')),
     )['data'].single;
     expect(chat['id'], m.id);
-    expect(chat['meta']['endpointProtocol'], m.endpointProtocol);
+    expect(chat['meta']['modelEndpoints'], m.modelEndpoints);
     expect(chat['aliases'], contains(m.name));
   });
 

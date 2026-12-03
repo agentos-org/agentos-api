@@ -55,7 +55,7 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
           baseUrl: m.baseUrl,
           apiKey: m.apiKey,
           isAppModel: true,
-          endpointProtocol: m.endpointProtocol,
+          modelEndpoints: m.modelEndpoints,
           adapterSettings: m.adapterSettings,
           provider: m.provider,
           appBundleId: m.appBundleId,
@@ -116,7 +116,7 @@ class _FakeAppModelLocator implements AgentOSServiceLocator, AppModelStore {
       description: m.description,
       task: m.task,
       provider: m.provider,
-      endpointProtocol: m.endpointProtocol,
+      modelEndpoints: m.modelEndpoints,
       adapterSettings: m.adapterSettings,
       inputModalities: m.inputModalities,
       outputModalities: m.outputModalities,
@@ -294,6 +294,39 @@ void main() {
     expect(locator.byId(id)!.apiKey, isNull);
     expect(locator.byId(id)!.endpointProtocol, '/v1/music');
   });
+
+  test(
+    'dual chat endpoints share one model id and survive metadata updates',
+    () async {
+      final token = await registerBundle(_bundleA);
+      final body = chatBody('dual-chat')..remove('endpointProtocol');
+      const paths = ['/v1/chat/completions', '/v1/responses'];
+      final id = await registerOk(token, {
+        ...body,
+        'modelEndpoints': [...paths, paths.first],
+      });
+      expect((await update(token, id, {'alias': 'Dual Chat'})).statusCode, 200);
+      expect(locator.byId(id)!.modelEndpoints, paths);
+      final stored =
+          _decode(await get(Uri.parse('$host/modelkit/models'))) as List;
+      expect(stored.single['id'], id);
+      expect(stored.single['modelEndpoints'], paths);
+      expect(stored.single['endpointProtocol'], paths.first);
+
+      for (final invalid in [
+        [],
+        ['/v1/embeddings'],
+        [paths.first, '/v1/embeddings'],
+        [paths.first, 123],
+      ]) {
+        expect(
+          (await update(token, id, {'modelEndpoints': invalid})).statusCode,
+          400,
+        );
+      }
+      expect(locator.byId(id)!.modelEndpoints, paths);
+    },
+  );
 
   test(
     'App workflow settings survive metadata updates and stay write-only',
