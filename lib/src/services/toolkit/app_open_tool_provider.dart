@@ -1,3 +1,16 @@
+import '../appkit/appkit_service.dart';
+import 'app_open_tool_contract.dart';
+
+/// An optional host capability for registering a running loopback HTTP server.
+abstract interface class AppOpenToolRegistrar {
+  Future<void> registerHttp(
+    AppKitSubscription subscription,
+    AppOpenToolDeclaration declaration, {
+    required int port,
+    required String callbackKey,
+  });
+}
+
 /// The host discovers and manages App backends; the Gateway owns HTTP, ToolKit
 /// adaptation, and event-stream serialization. No HTTP framework types cross
 /// this boundary.

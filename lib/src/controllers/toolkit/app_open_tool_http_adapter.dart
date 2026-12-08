@@ -272,7 +272,7 @@ class AppOpenToolHttpAdapter {
     'is_error': true,
     'error': {
       'code': -32003,
-      'message': 'OpenTool method is not enabled in AgentOS Settings.',
+      'message': 'OpenTool method is not enabled in OpenTool App Tools.',
     },
   };
 

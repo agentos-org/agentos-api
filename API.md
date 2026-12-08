@@ -977,6 +977,10 @@ subscription event `server` objects so already-distributed legacy SDK clients
 remain compatible. The aliases are an AppKit response compatibility layer;
 the daemon contract remains V2-only.
 
+### POST /appkit/opentool/register
+
+Register an App-owned loopback HTTP server using the Bearer token of the active local AppKit subscription. The body includes the App declaration, TCP port and a per-subscription callback key. Desktop verifies the HTTP listener before exposing its functions. On success the response contains `toolId`. [Wire protocol](doc/app-opentool-registration.zh-CN.md)
+
 ### GET /appkit/subscribe
 
 Requires Bearer token (token from `/appkit/register`).

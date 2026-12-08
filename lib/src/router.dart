@@ -176,6 +176,7 @@ Router createGatewayRouter({
     );
   }
   final appKitController = AppKitController(
+    serviceLocator: serviceLocator,
     service: appKitService,
     openToolProvisioner: resolvedOpenToolProvisioner,
     openToolAvailabilityTracker: resolvedOpenToolAvailabilityTracker,

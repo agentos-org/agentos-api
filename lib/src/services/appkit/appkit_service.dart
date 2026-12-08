@@ -78,7 +78,7 @@ class AppKitService {
       identical(_activeSubscriptions[subscription.bundleId], subscription) &&
       isAppOnline(subscription.bundleId);
 
-  /// Claim after native peer verification and the version/load handshake.
+  /// Claim after HTTP callback verification and the version/load handshake.
   /// Replacing a claim uses object identity, so an old peer cannot release it.
   AppKitOpenToolBinding? claimAppOpenToolSubscription(
     AppKitSubscription subscription,
@@ -489,7 +489,7 @@ final class AppKitSubscription {
   final bool localConnection;
 }
 
-/// A native-verified backend's claim on an AppKit subscription.
+/// An authenticated HTTP backend's claim on an AppKit subscription.
 final class AppKitOpenToolBinding {
   const AppKitOpenToolBinding._(this._subscription);
   final AppKitSubscription _subscription;

@@ -954,6 +954,10 @@ SDK 的 App，AppKit 会在注册响应和订阅事件的 `server` 对象中同�
 弃用别名 `repo` 和 `tag`。这些别名仅属于 AppKit 响应兼容层，daemon 契约仍保持
 纯 V2。
 
+### POST /appkit/opentool/register
+
+用当前本机 AppKit 订阅的 Bearer token 登记应用的回环 HTTP 服务。请求体包含应用声明、端口和本次订阅的回调密钥。Desktop 核验服务后返回 `toolId`。字段和回调校验流程见[协议说明](doc/app-opentool-registration.zh-CN.md)。
+
 ### GET /appkit/subscribe
 
 需要 Bearer token（来自 `/appkit/register`）。

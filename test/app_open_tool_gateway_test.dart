@@ -117,6 +117,21 @@ class _Provider implements AppOpenToolProvider {
   }
 }
 
+class _Registrar extends _Provider implements AppOpenToolRegistrar {
+  _Registrar() : super(_Backend());
+  int? port;
+  @override
+  Future<void> registerHttp(
+    AppKitSubscription subscription,
+    AppOpenToolDeclaration declaration, {
+    required int port,
+    required String callbackKey,
+  }) async {
+    expect(subscription.bundleId, declaration.bundleId);
+    this.port = port;
+  }
+}
+
 class _Daemon extends OpenToolClient {
   @override
   Future<OpenToolClientResponse> send({
@@ -161,6 +176,62 @@ void main() {
       serviceLocator: _Locator(_Provider(backend)),
       gatewayPort: 8888,
     ).router.call;
+  });
+
+  test('HTTP registration requires the current local subscription and a valid declaration', () async {
+    final registrar = _Registrar();
+    final handler = AppKitController(
+      service: appKit,
+      serviceLocator: _Locator(registrar),
+    ).router.call;
+    const bundle = 'com.example.app';
+    final appToken = appKit
+        .registerBundle(AppBundleDto(bundleId: bundle))
+        .token;
+    final payload = {
+      'bundleId': bundle,
+      'name': 'Example',
+      'version': '1.0',
+      'port': 51234,
+      'callbackKey': 'a' * 64,
+      'rpc': {'protocol': 'opentool', 'version': 2, 'discovery': 'runtime'},
+    };
+    Future<Response> post(
+      Object body, {
+      bool local = true,
+      String? auth,
+    }) async => handler(
+      Request(
+        'POST',
+        Uri.parse('http://127.0.0.1/opentool/register'),
+        context: {
+          'shelf.io.connection_info': _ConnectionInfo(
+            InternetAddress(local ? '127.0.0.1' : '192.0.2.1'),
+          ),
+        },
+        headers: {'authorization': 'Bearer ${auth ?? appToken}'},
+        body: jsonEncode(body),
+      ),
+    );
+    expect((await post(payload, auth: 'invalid')).statusCode, 401);
+    expect((await post(payload)).statusCode, 403);
+    final sub = appKit.subscribe(appToken).listen((_) {});
+    addTearDown(sub.cancel);
+    expect((await post(payload, local: false)).statusCode, 403);
+    expect(
+      (await post({...payload, 'bundleId': 'com.example.other'})).statusCode,
+      400,
+    );
+    expect((await post({...payload, 'port': 65536})).statusCode, 400);
+    expect((await post({...payload, 'callbackKey': 'short'})).statusCode, 400);
+    expect((await post({...payload, 'name': 'x' * 65536})).statusCode, 413);
+    expect(registrar.port, isNull);
+    final response = await post(payload);
+    expect(response.statusCode, 200);
+    expect(jsonDecode(await response.readAsString()), {
+      'toolId': 'app:$bundle',
+    });
+    expect(registrar.port, 51234);
   });
 
   Future<Response> request(

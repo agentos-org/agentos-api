@@ -5,6 +5,9 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import '../../middleware.dart';
+import '../../locator.dart';
+import '../../services/toolkit/app_open_tool_contract.dart';
+import '../../services/toolkit/app_open_tool_provider.dart';
 import '../../models/app/app_models.dart';
 import '../../services/appkit/appkit_service.dart';
 import '../../services/appkit/opentool_availability_service.dart';
@@ -13,21 +16,89 @@ import '../../services/appkit/opentool_provisioning_service.dart';
 class AppKitController {
   AppKitController({
     AppKitService? service,
+    this.serviceLocator,
     OpenToolProvisioner? openToolProvisioner,
     OpenToolAvailabilityTracker? openToolAvailabilityTracker,
   }) : _service = service ?? AppKitService(),
        _openToolProvisioner = openToolProvisioner,
        _openToolAvailabilityTracker = openToolAvailabilityTracker;
 
+  final AgentOSServiceLocator? serviceLocator;
   final AppKitService _service;
   final OpenToolProvisioner? _openToolProvisioner;
   final OpenToolAvailabilityTracker? _openToolAvailabilityTracker;
 
   Router get router {
     final router = Router();
+    router.post('/opentool/register', requireBearer()(_registerOpenTool));
     router.post('/register', _registerBundle);
     router.get('/subscribe', requireBearer()(_subscribe));
     return router;
+  }
+
+  Future<Response> _registerOpenTool(Request request) async {
+    if (!isDirectLoopbackRequest(request)) {
+      return Response.forbidden(
+        'App registration requires a loopback connection.',
+      );
+    }
+    final token = bearerTokenFrom(request);
+    final bundle = token == null ? null : _service.bundleIdForToken(token);
+    if (bundle == null) return unauthorizedResponse();
+    final subscription = _service.appOpenToolSubscription(token!, bundle);
+    if (subscription == null) {
+      return Response.forbidden('A local AppKit subscription is required.');
+    }
+    final registrar = serviceLocator?.appOpenToolProvider;
+    if (registrar is! AppOpenToolRegistrar) {
+      return Response(503, body: 'App OpenTool registration unavailable.');
+    }
+    try {
+      const limit = 64 * 1024;
+      if ((request.contentLength ?? 0) > limit) return Response(413);
+      final bytes = <int>[];
+      await for (final chunk in request.read().timeout(
+        const Duration(seconds: 5),
+      )) {
+        if (bytes.length + chunk.length > limit) return Response(413);
+        bytes.addAll(chunk);
+      }
+      final payload = jsonDecode(utf8.decode(bytes));
+      if (payload is! Map<String, dynamic> || payload['bundleId'] != bundle) {
+        return Response(400, body: 'Invalid App registration.');
+      }
+      final port = payload['port'];
+      final key = payload['callbackKey'];
+      if (port is! int ||
+          port < 1 ||
+          port > 65535 ||
+          key is! String ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(key)) {
+        return Response(400, body: 'Invalid callback port or key.');
+      }
+      await (registrar as AppOpenToolRegistrar).registerHttp(
+        subscription,
+        AppOpenToolDeclaration.fromJson(payload),
+        port: port,
+        callbackKey: key,
+      );
+      return Response.ok(
+        jsonEncode({'toolId': 'app:$bundle'}),
+        headers: {
+          'content-type': 'application/json',
+          'cache-control': 'no-store',
+        },
+      );
+    } on FormatException {
+      return Response(400, body: 'Invalid App OpenTool declaration or schema.');
+    } on TimeoutException {
+      return Response(504, body: 'App registration timed out.');
+    } on Object {
+      return Response(
+        502,
+        body: 'App OpenTool callback could not be registered.',
+      );
+    }
   }
 
   Future<Response> _registerBundle(Request request) async {
