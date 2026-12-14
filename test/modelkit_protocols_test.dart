@@ -297,12 +297,19 @@ void main() {
       await _send(
         client,
         path: '/v1/chat/completions',
-        headers: const {'authorization': 'Bearer client-token'},
+        headers: const {
+          'authorization': 'Bearer client-token',
+          'X-AgentOS-Staged-Progress': 'private-attempt-nonce',
+        },
         body: {'model': 'remote-gpt', 'messages': []},
       );
 
       final upstreamRequest = recorded.single;
       expect(upstreamRequest.uri.path, '/v1/chat/completions');
+      expect(
+        upstreamRequest.headers.containsKey('x-agentos-staged-progress'),
+        isFalse,
+      );
       expect(upstreamRequest.headers['authorization'], 'Bearer sk-gateway');
       expect(upstreamRequest.headers.containsKey('x-api-key'), isFalse);
       expect(upstreamRequest.headers.containsKey('anthropic-version'), isFalse);

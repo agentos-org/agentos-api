@@ -119,6 +119,8 @@ void relayTests(bool isApp) {
           'content-type': 'application/json',
           'authorization': 'Bearer caller-key',
           'x-api-key': 'caller-key',
+          'x-agentos-staged-progress':
+              'attempt-aaaaaaaaaaaaaaaaaaaaaa stream-bbbbbbbbbbbbbbbbbbbbbb',
         },
         body: jsonEncode(data),
       );
@@ -171,6 +173,8 @@ void relayTests(bool isApp) {
         'stream': stream,
       });
       final body = utf8.decode(result.bodyBytes);
+      expect(seen.single.headers.value('x-agentos-staged-progress'), isNull);
+      expect(body, isNot(contains('stream-bbbbbbbbbbbbbbbbbbbbbb')));
       expect(result.statusCode, stream ? 200 : 502);
       expect(body, contains('deepseek_dsml_format_error'));
       expect(body, isNot(contains('｜DSML｜')));
@@ -224,6 +228,7 @@ void relayTests(bool isApp) {
         });
         expect(result.statusCode, 200, reason: result.body);
         final call = seen.single;
+        expect(call.headers.value('x-agentos-staged-progress'), isNull);
         expect(call.method, 'POST');
         expect(call.uri.path, expected);
         final sent = jsonDecode(utf8.decode(call.bytes));

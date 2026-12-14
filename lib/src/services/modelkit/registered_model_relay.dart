@@ -23,18 +23,27 @@ import 'model_protocol.dart';
 /// A request prepared by the registered vendor's Lite OneAPI adapter. ModelKit
 /// supplies the transport so SSE, multipart uploads and binary audio stay bytes.
 class RegisteredModelRelay {
+  // Consumed on the Harness -> ModelKit hop only. In particular, never add
+  // this to the adapter's upstream request header allowlist.
+  static const progressHeader = 'x-agentos-staged-progress';
+  static final _progressRequest = RegExp(
+    r'^(attempt-[A-Za-z0-9_-]{22}) (stream-[A-Za-z0-9_-]{22})$',
+  );
+
   RegisteredModelRelay._(
     this.uri,
     this.headers,
     this.body,
     this.adapter,
     this.meta,
+    this._progress,
   );
   final Uri uri;
   final Map<String, String> headers;
   final List<int>? body;
   final LLMAdapter adapter;
   final Meta meta;
+  final (String, String)? _progress;
 
   static Future<RegisteredModelRelay> prepare({
     required LlmModelInfo model,
@@ -175,12 +184,17 @@ class RegisteredModelRelay {
                     : data,
               ),
             );
+      final progress =
+          stream && vendor == 'deepseek' && endpoint == CustomModelEndpoint.chat
+          ? _progressRequest.firstMatch(headers[progressHeader] ?? '')
+          : null;
       return RegisteredModelRelay._(
         checkedUri,
         outboundHeaders,
         bytes,
         adapter,
         meta,
+        progress == null ? null : (progress[1]!, progress[2]!),
       );
     } on UnsupportedRequestException catch (error) {
       throw FormatException(error.message);
@@ -194,7 +208,14 @@ class RegisteredModelRelay {
   ) async {
     if (meta.mode != RelayMode.ChatCompletions) return null;
     return adapter.doResponse(
-      shelf.Response(status, headers: headers, body: stream),
+      shelf.Response(
+        status,
+        headers: headers,
+        body: stream,
+        context: {
+          if (_progress != null) 'lite_oneapi.stagedProgress': _progress,
+        },
+      ),
       meta,
     );
   }

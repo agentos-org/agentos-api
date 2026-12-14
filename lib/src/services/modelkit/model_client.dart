@@ -849,6 +849,7 @@ class ModelClient {
     headers.forEach((name, value) {
       final lowerName = name.toLowerCase();
       if (_isHopByHopHeader(lowerName) ||
+          lowerName == RegisteredModelRelay.progressHeader ||
           lowerName == 'host' ||
           lowerName == 'content-length' ||
           (stripAuth && lowerName == 'authorization') ||
@@ -913,6 +914,7 @@ class ModelClient {
     headers.forEach((name, values) {
       final lowerName = name.toLowerCase();
       if (_isHopByHopHeader(lowerName) ||
+          lowerName == RegisteredModelRelay.progressHeader ||
           lowerName == 'content-length' ||
           lowerName == 'content-encoding') {
         return;
