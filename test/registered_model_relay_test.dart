@@ -125,6 +125,59 @@ void relayTests(bool isApp) {
   Map<String, dynamic> json(http.Response r) =>
       jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
 
+  for (final stream in [false, true]) {
+    test('DeepSeek relays a DSML format error with stream=$stream', () async {
+      final model = register(CustomModelEndpoint.chat, 'deepseek');
+      const content = '<｜DSML｜tool_calls></｜DSML｜tool_calls>';
+      reply = (request) {
+        final completion = {
+          'id': 'test',
+          'object': stream ? 'chat.completion.chunk' : 'chat.completion',
+          'model': model.name,
+          'created': 1,
+          'choices': [
+            {
+              'index': 0,
+              (stream ? 'delta' : 'message'): {
+                'role': 'assistant',
+                'content': content,
+              },
+              'finish_reason': 'stop',
+            },
+          ],
+        };
+        if (!stream) return completion;
+        request.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+          charset: 'utf-8',
+        );
+        return 'data: ${jsonEncode(completion)}\n\ndata: [DONE]\n\n';
+      };
+      final result = await post(CustomModelEndpoint.chat.gatewayPath, {
+        'model': model.id,
+        'messages': [
+          {'role': 'user', 'content': 'test'},
+        ],
+        'tools': [
+          {
+            'type': 'function',
+            'function': {
+              'name': 'save',
+              'parameters': {'type': 'object'},
+            },
+          },
+        ],
+        'stream': stream,
+      });
+      final body = utf8.decode(result.bodyBytes);
+      expect(result.statusCode, stream ? 200 : 502);
+      expect(body, contains('deepseek_dsml_format_error'));
+      expect(body, isNot(contains('｜DSML｜')));
+      expect(body, isNot(contains('"tool_calls"')));
+    });
+  }
+
   for (final (endpoint, vendor, expected) in [
     (
       CustomModelEndpoint.chat,

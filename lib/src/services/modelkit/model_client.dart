@@ -455,23 +455,23 @@ class ModelClient {
         request.add(requestBody);
       }
       final response = await request.close();
-      final responseHeaders = _sanitizeResponseHeaders(response.headers);
-
-      final responseStream = registered == null
-          ? response
-          : await registered.adaptResponse(
-              response.statusCode,
-              responseHeaders,
-              response,
-            );
-      if (response.statusCode >= 400 && streamResponse) {
+      final upstreamHeaders = _sanitizeResponseHeaders(response.headers);
+      final adapted = await registered?.adaptResponse(
+        response.statusCode,
+        upstreamHeaders,
+        response,
+      );
+      final responseStatus = adapted?.statusCode ?? response.statusCode;
+      final responseHeaders = adapted?.headers ?? upstreamHeaders;
+      final responseStream = adapted?.read() ?? response;
+      if (responseStatus >= 400 && streamResponse) {
         requestLogger.warning(
           'Model proxy upstream error: '
           'task=${task.wireName} '
           'model=${modelName ?? '-'} '
           'method=$method '
           'uri=$uri '
-          'status=${response.statusCode} '
+          'status=$responseStatus '
           'stream=true',
         );
 
@@ -486,7 +486,7 @@ class ModelClient {
         // Messages errors are forwarded verbatim.
         final normalized = protocol == ModelProtocol.messages
             ? null
-            : _normalizeContextSizeError(errorBytes, response.statusCode);
+            : _normalizeContextSizeError(errorBytes, responseStatus);
         if (normalized != null) {
           stopwatch.stop();
           metrics?.failed('context_length_exceeded');
@@ -498,7 +498,7 @@ class ModelClient {
         }
 
         return ModelClientResponse(
-          statusCode: response.statusCode,
+          statusCode: responseStatus,
           headers: responseHeaders,
           bodyBytes: errorBytes,
         );
@@ -525,7 +525,7 @@ class ModelClient {
         );
 
         return ModelClientResponse(
-          statusCode: response.statusCode,
+          statusCode: responseStatus,
           headers: responseHeaders,
           bodyStream: monitoredStream,
         );
@@ -539,20 +539,22 @@ class ModelClient {
         return buffer;
       });
 
-      if (response.statusCode >= 400) {
+      if (responseStatus >= 400) {
+        final bodyPreview = response.statusCode >= 400
+            ? ' bodyPreview="${_truncateForLog(_decodeResponseBody(bytes))}"'
+            : '';
         requestLogger.warning(
           'Model proxy upstream error: '
           'task=${task.wireName} '
           'model=${modelName ?? '-'} '
           'method=$method '
           'uri=$uri '
-          'status=${response.statusCode} '
-          'bodyPreview="${_truncateForLog(_decodeResponseBody(bytes))}"',
+          'status=$responseStatus$bodyPreview',
         );
 
         final normalized = protocol == ModelProtocol.messages
             ? null
-            : _normalizeContextSizeError(bytes, response.statusCode);
+            : _normalizeContextSizeError(bytes, responseStatus);
         if (normalized != null) {
           stopwatch.stop();
           metrics?.failed('context_length_exceeded');
@@ -574,12 +576,12 @@ class ModelClient {
       final responseBytes =
           task == ModelTask.chat &&
               protocol == ModelProtocol.chatCompletions &&
-              response.statusCode < 400
+              responseStatus < 400
           ? normalizeChatJsonBody(bytes)
           : bytes;
 
       return ModelClientResponse(
-        statusCode: response.statusCode,
+        statusCode: responseStatus,
         headers: responseHeaders,
         bodyBytes: responseBytes,
       );

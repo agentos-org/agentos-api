@@ -187,17 +187,16 @@ class RegisteredModelRelay {
     }
   }
 
-  Future<Stream<List<int>>> adaptResponse(
+  Future<shelf.Response?> adaptResponse(
     int status,
     Map<String, String> headers,
     Stream<List<int>> stream,
   ) async {
-    if (meta.mode != RelayMode.ChatCompletions) return stream;
-    final response = await adapter.doResponse(
+    if (meta.mode != RelayMode.ChatCompletions) return null;
+    return adapter.doResponse(
       shelf.Response(status, headers: headers, body: stream),
       meta,
     );
-    return response.read();
   }
 
   static Uri _upstreamUri(

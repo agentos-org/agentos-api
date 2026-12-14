@@ -7,7 +7,7 @@ environment:
   sdk: ">=3.13.0 <4.0.0"
 
 dependencies:
-  lite_oneapi: ^0.4.0
+  lite_oneapi: ^0.4.3
   liteagent_core: ^3.1.1
   mime: ^2.0.0
   http: ^1.6.0
