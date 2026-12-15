@@ -217,6 +217,96 @@ void relayTests(bool isApp) {
     },
   );
 
+  for (final (finish, size, error) in [
+    ('length', 32000, 'truncated'),
+    ('stop', 32000, null),
+    ('stop', 1024 * 1024 + 1, 'buffer_limit'),
+  ]) {
+    test(
+      'DeepSeek preserves the request budget and distinguishes $finish / $error for split DSML',
+      () async {
+        final model = register(
+          CustomModelEndpoint.chat,
+          'deepseek',
+          name: 'deepseek-v4-flash',
+        );
+        reply = (request) {
+          request.response.headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          );
+          String frame(String content, [String? reason]) =>
+              'data: ${jsonEncode({
+                'id': 'test',
+                'object': 'chat.completion.chunk',
+                'model': model.name,
+                'created': 1,
+                'choices': [
+                  {
+                    'index': 0,
+                    'delta': {'content': content},
+                    'finish_reason': reason,
+                  },
+                ],
+              })}\n\n';
+          return [
+            frame('<｜DSML｜tool_calls><｜DSML｜invoke name="save">'),
+            frame('<｜DSML｜parameter name="value" string="true">'),
+            frame('x' * size),
+            if (finish == 'stop')
+              frame('</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜tool_calls>'),
+            frame('', finish),
+            'data: {"choices":[],"usage":{"prompt_tokens":18337,"completion_tokens":16000,"total_tokens":34337}}\n\n',
+            'data: [DONE]\n\n',
+          ].join();
+        };
+        final response = await post(CustomModelEndpoint.chat.gatewayPath, {
+          'model': model.id,
+          'max_completion_tokens': 16000,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'Save the value.'},
+          ],
+          'tools': [
+            {
+              'type': 'function',
+              'function': {
+                'name': 'save',
+                'parameters': {'type': 'object'},
+              },
+            },
+          ],
+        });
+        final wire = jsonDecode(utf8.decode(seen.single.bytes));
+        expect(wire['model'], model.name);
+        expect(wire['max_tokens'], 16000);
+        expect(wire.containsKey('max_completion_tokens'), isFalse);
+        expect(response.statusCode, 200);
+        final body = utf8.decode(response.bodyBytes);
+        expect(body, contains('"completion_tokens":16000'));
+        expect(body, isNot(contains('｜DSML｜')));
+        if (error != null) {
+          // On failure only length survives. A normal stop must not
+          // advertise the invalid tool stream as a successful answer.
+          if (finish == 'length') {
+            expect(body, contains('"finish_reason":"length"'));
+          } else {
+            expect(body, isNot(contains('"finish_reason":"stop"')));
+            expect(body, isNot(contains('"finish_reason":"length"')));
+          }
+          expect(body, contains('deepseek_dsml_format_error: $error'));
+          expect(body, isNot(contains('"tool_calls"')));
+          expect(body, isNot(contains('x' * 30)));
+        } else {
+          expect(body, contains('"finish_reason":"tool_calls"'));
+          expect(body, contains('"name":"save"'));
+          expect(body, isNot(contains('upstream_format_error')));
+        }
+      },
+    );
+  }
+
   for (final stream in [false, true]) {
     test('DeepSeek relays a DSML format error with stream=$stream', () async {
       final model = register(CustomModelEndpoint.chat, 'deepseek');
