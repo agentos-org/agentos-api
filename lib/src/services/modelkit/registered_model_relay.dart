@@ -173,17 +173,37 @@ class RegisteredModelRelay {
         outboundHeaders[adapter.apiKeyHeaderName.toLowerCase()] = adapter
             .formatOriginalApiKey('Bearer $key');
       }
-      final bytes = multipart != null
-          ? multipart.withModel(model.name)
-          : data == null
-          ? null
-          : utf8.encode(
-              jsonEncode(
-                endpoint.task == 'chat' && resource.isEmpty
-                    ? await adapter.convertRequest(request, meta)
-                    : data,
-              ),
+      List<int>? bytes;
+      if (multipart != null) {
+        bytes = multipart.withModel(model.name);
+      } else if (data != null) {
+        final outbound = endpoint.task == 'chat' && resource.isEmpty
+            ? await adapter.convertRequest(request, meta)
+            : data;
+        if (endpoint == CustomModelEndpoint.chat &&
+            model.provider == 'openai_compatible' &&
+            _qwen3.hasMatch(model.name) &&
+            data['enable_thinking'] == false) {
+          // The OpenAI adapter strips this hint. Compatible Qwen servers
+          // read it at the top level or via the vLLM/SGLang chat template.
+          // Keep the registered URL, auth and explicit reasoning effort.
+          final template = outbound['chat_template_kwargs'];
+          if (template != null &&
+              (template is! Map ||
+                  (template.containsKey('enable_thinking') &&
+                      template['enable_thinking'] != false))) {
+            throw const FormatException(
+              'Invalid or conflicting Qwen thinking controls.',
             );
+          }
+          outbound['enable_thinking'] = false;
+          outbound['chat_template_kwargs'] = {
+            if (template is Map) ...template,
+            'enable_thinking': false,
+          };
+        }
+        bytes = utf8.encode(jsonEncode(outbound));
+      }
       final progress =
           stream && vendor == 'deepseek' && endpoint == CustomModelEndpoint.chat
           ? _progressRequest.firstMatch(headers[progressHeader] ?? '')
@@ -200,6 +220,11 @@ class RegisteredModelRelay {
       throw FormatException(error.message);
     }
   }
+
+  static final _qwen3 = RegExp(
+    r'(?:^|/)qwen3(?:[.:-]|$)',
+    caseSensitive: false,
+  );
 
   Future<shelf.Response?> adaptResponse(
     int status,

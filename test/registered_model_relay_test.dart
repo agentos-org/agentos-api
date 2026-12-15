@@ -83,12 +83,13 @@ void relayTests(bool isApp) {
     CustomModelEndpoint endpoint,
     String provider, {
     String? key = 'stored-key',
+    String? name,
     String prefix = '',
     List<String>? modelEndpoints,
   }) {
     final m = LlmModelInfo(
       id: 'id-${endpoint.name}',
-      name: 'upstream-${endpoint.name}',
+      name: name ?? 'upstream-${endpoint.name}',
       alias: 'alias-${endpoint.name}',
       task: endpoint.task,
       type: endpoint.task,
@@ -126,6 +127,95 @@ void relayTests(bool isApp) {
       );
   Map<String, dynamic> json(http.Response r) =>
       jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+
+  for (final (provider, name, top, nested) in [
+    ('openai_compatible', 'qwen3.6-35b-a3b', true, true),
+    ('openai_compatible', 'Qwen/Qwen3-VL-8B', true, true),
+    ('openai_compatible', 'other', false, false),
+    ('openai', 'qwen3.6-35b-a3b', false, false),
+    ('qwen', 'qwen3.6-35b-a3b', true, false),
+  ]) {
+    test(
+      '$provider $name maps vision opt-out at the upstream socket',
+      () async {
+        final model = register(CustomModelEndpoint.chat, provider, name: name);
+        reply = (_) => {
+          'id': 'fixture',
+          'object': 'chat.completion',
+          'created': 1,
+          'model': name,
+          'choices': [
+            {
+              'index': 0,
+              'finish_reason': 'length',
+              'message': {
+                'role': 'assistant',
+                'content': '',
+                'reasoning_content': 'x' * 8154,
+              },
+            },
+          ],
+          'usage': {
+            'prompt_tokens': 766,
+            'completion_tokens': 2048,
+            'total_tokens': 2814,
+          },
+        };
+        final response = await post(CustomModelEndpoint.chat.gatewayPath, {
+          'model': model.id,
+          'messages': [
+            {
+              'role': 'user',
+              'content': [
+                {'type': 'text', 'text': 'Inspect the fixture'},
+                {
+                  'type': 'image_url',
+                  'image_url': {'url': 'data:image/png;base64,AAAA'},
+                },
+              ],
+            },
+          ],
+          'enable_thinking': false,
+          'reasoning_effort': 'none',
+          'max_completion_tokens': 16000,
+          if (nested) 'chat_template_kwargs': {'preserve': 1},
+        });
+        expect(response.statusCode, 200);
+        final request = jsonDecode(utf8.decode(seen.single.bytes)) as Map;
+        expect(request['model'], name);
+        expect(request['max_completion_tokens'], 16000);
+        expect(request['enable_thinking'], top ? false : null);
+        expect(
+          request['chat_template_kwargs'],
+          nested ? {'preserve': 1, 'enable_thinking': false} : null,
+        );
+        expect(request['reasoning_effort'], provider == 'qwen' ? null : 'none');
+        expect(json(response)['choices'][0]['finish_reason'], 'length');
+        expect(json(response)['usage']['completion_tokens'], 2048);
+      },
+    );
+  }
+
+  test(
+    'compatible Qwen rejects conflicting template controls without sending',
+    () async {
+      final model = register(
+        CustomModelEndpoint.chat,
+        'openai_compatible',
+        name: 'qwen3.5-9b',
+      );
+      final response = await post(CustomModelEndpoint.chat.gatewayPath, {
+        'model': model.id,
+        'messages': [
+          {'role': 'user', 'content': 'test'},
+        ],
+        'enable_thinking': false,
+        'chat_template_kwargs': {'enable_thinking': true},
+      });
+      expect(response.statusCode, 400);
+      expect(seen, isEmpty);
+    },
+  );
 
   for (final stream in [false, true]) {
     test('DeepSeek relays a DSML format error with stream=$stream', () async {

@@ -145,8 +145,6 @@ extension ModelTaskX on ModelTask {
 /// `capabilities.vision` on the resolved model rather than by a dedicated
 /// path.
 class ModelClient {
-  static const int _errorBodyPreviewLimit = 512;
-
   /// `anthropic-version` sent to Anthropic Messages upstreams when the client
   /// did not specify one.
   static const String _defaultAnthropicVersion = '2023-06-01';
@@ -154,10 +152,9 @@ class ModelClient {
   ModelClient({
     HttpClient? httpClient,
     AgentOSServiceLocator? serviceLocator,
-    required Future<KernelService?> kernelFuture,
+    required this._kernelFuture,
   }) : _httpClient = httpClient ?? HttpClient(),
-       _serviceLocator = serviceLocator ?? DefaultServiceLocator(),
-       _kernelFuture = kernelFuture;
+       _serviceLocator = serviceLocator ?? DefaultServiceLocator();
 
   final HttpClient _httpClient;
   final AgentOSServiceLocator _serviceLocator;
@@ -470,7 +467,7 @@ class ModelClient {
           'task=${task.wireName} '
           'model=${modelName ?? '-'} '
           'method=$method '
-          'uri=$uri '
+          'host=${uri.host} path=$path '
           'status=$responseStatus '
           'stream=true',
         );
@@ -540,16 +537,14 @@ class ModelClient {
       });
 
       if (responseStatus >= 400) {
-        final bodyPreview = response.statusCode >= 400
-            ? ' bodyPreview="${_truncateForLog(_decodeResponseBody(bytes))}"'
-            : '';
+        // Provider errors may echo prompts, image data or credentials.
         requestLogger.warning(
           'Model proxy upstream error: '
           'task=${task.wireName} '
           'model=${modelName ?? '-'} '
           'method=$method '
-          'uri=$uri '
-          'status=$responseStatus$bodyPreview',
+          'host=${uri.host} path=$path '
+          'status=$responseStatus',
         );
 
         final normalized = protocol == ModelProtocol.messages
@@ -587,15 +582,15 @@ class ModelClient {
       );
     } catch (e, stackTrace) {
       stopwatch.stop();
-      metrics?.failed(e.toString());
+      metrics?.failed(e.runtimeType.toString());
       requestLogger.severe(
         'Model proxy request failed: '
         'task=${task.wireName} '
         'model=${modelName ?? '-'} '
         'method=$method '
-        'uri=$uri '
-        'error=$e',
-        e,
+        'host=${uri.host} path=$path '
+        'error=${e.runtimeType}',
+        null,
         stackTrace,
       );
 
@@ -1390,17 +1385,6 @@ class ModelClient {
       requested: existingRequested,
       limit: existingLimit,
     );
-  }
-
-  String _decodeResponseBody(List<int> bytes) {
-    if (bytes.isEmpty) return '';
-    return utf8.decode(bytes, allowMalformed: true);
-  }
-
-  String _truncateForLog(String value) {
-    final normalized = value.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (normalized.length <= _errorBodyPreviewLimit) return normalized;
-    return '${normalized.substring(0, _errorBodyPreviewLimit)}...';
   }
 }
 

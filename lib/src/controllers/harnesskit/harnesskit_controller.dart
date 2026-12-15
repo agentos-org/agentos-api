@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../../locator.dart';
 import '../../middleware.dart';
 import '../../services/appkit/appkit_service.dart';
 import '../../services/harnesskit/harnesskit_client.dart';
+import '../../services/modelkit/model_resolver.dart';
 
 /// Gateway bridge for AppKit-authenticated HarnessKit requests.
 ///
@@ -17,11 +19,11 @@ class HarnessKitController {
   HarnessKitController({
     HarnessKitClient? client,
     HarnessKitClientRegistry? clientRegistry,
-    required AppKitService appKitService,
+    this._serviceLocator,
+    required this._appKitService,
     this.bundleId = defaultHarnessKitBundleId,
   }) : _client = client,
-       _clientRegistry = clientRegistry,
-       _appKitService = appKitService {
+       _clientRegistry = clientRegistry {
     if (client == null && clientRegistry == null) {
       throw ArgumentError(
         'A HarnessKit client or client registry must be provided',
@@ -30,6 +32,7 @@ class HarnessKitController {
   }
 
   final HarnessKitClient? _client;
+  final AgentOSServiceLocator? _serviceLocator;
   final HarnessKitClientRegistry? _clientRegistry;
   final AppKitService _appKitService;
   final String bundleId;
@@ -131,10 +134,11 @@ class HarnessKitController {
           scope?.scopeRequestQuery(path, request.url.queryParameters) ??
           request.url.queryParameters;
       final scopedBody =
-          scope?.scopeRequestBody(
+          await scope?.scopeRequestBody(
             requestBody,
             method: request.method,
             path: path,
+            serviceLocator: _serviceLocator,
           ) ??
           requestBody;
       final response = await client.send(
@@ -422,42 +426,85 @@ final class _HarnessKitBundleScope {
     return knownThreadId != null && knownThreadId.startsWith(_prefix);
   }
 
-  List<int>? scopeRequestBody(
+  Future<List<int>?> scopeRequestBody(
     List<int>? body, {
     required String method,
     required String path,
-  }) {
+    required AgentOSServiceLocator? serviceLocator,
+  }) async {
     if (body == null || body.isEmpty) return body;
+    final Object? decoded;
     try {
-      final decoded = jsonDecode(utf8.decode(body));
-      if (decoded is! Map) return body;
-      final value = decoded.map<String, Object?>(
-        (key, value) => MapEntry(key.toString(), value),
-      );
-      for (final key in <String>[
-        'threadId',
-        if (method.toUpperCase() == 'POST' &&
-            RegExp(r'^/v1/threads/*$').hasMatch(path))
-          'sourceThreadId',
-      ]) {
-        final id = value[key];
-        if (id is String) value[key] = _toRuntimeId(id);
-      }
-      for (final key in const <String>['commandId', 'requestId']) {
-        final id = value[key];
-        if (id is String) value[key] = _toRuntimeId(id);
-      }
-      final runId = value['runId'];
-      if (runId is String) {
-        value['runId'] = _toRuntimeScopedId(runId);
-      }
-      final targetRunId = value['targetRunId'];
-      if (targetRunId is String) {
-        value['targetRunId'] = _toRuntimeScopedId(targetRunId);
-      }
-      return utf8.encode(jsonEncode(value));
+      decoded = jsonDecode(utf8.decode(body));
     } on FormatException {
       return body;
+    }
+    if (decoded is! Map) return body;
+    final value = decoded.map<String, Object?>(
+      (key, value) => MapEntry(key.toString(), value),
+    );
+    if (serviceLocator != null &&
+        method == 'POST' &&
+        path.endsWith('/commands') &&
+        const {
+          'submit_turn',
+          'edit_latest_and_resend',
+        }.contains(value['type'])) {
+      await _bindVisionLimits(value['llmConfigOverride'], serviceLocator);
+    }
+    for (final key in <String>[
+      'threadId',
+      if (method.toUpperCase() == 'POST' &&
+          RegExp(r'^/v1/threads/*$').hasMatch(path))
+        'sourceThreadId',
+    ]) {
+      final id = value[key];
+      if (id is String) value[key] = _toRuntimeId(id);
+    }
+    for (final key in const <String>['commandId', 'requestId']) {
+      final id = value[key];
+      if (id is String) value[key] = _toRuntimeId(id);
+    }
+    final runId = value['runId'];
+    if (runId is String) {
+      value['runId'] = _toRuntimeScopedId(runId);
+    }
+    final targetRunId = value['targetRunId'];
+    if (targetRunId is String) {
+      value['targetRunId'] = _toRuntimeScopedId(targetRunId);
+    }
+    return utf8.encode(jsonEncode(value));
+  }
+
+  // Older apps send only the selected vision IDs and context windows.
+  // Bind the same public ceilings as /modelkit/models at submission, leaving
+  // selection, approvals, credentials and resume commands untouched.
+  Future<void> _bindVisionLimits(
+    Object? config,
+    AgentOSServiceLocator locator,
+  ) async {
+    if (config is! Map || config['provider'] != 'agentos') return;
+    final options = config['providerOptions'];
+    final vision = options is Map ? options['visionAssistance'] : null;
+    if (vision is! Map || vision['mode'] == 'off') return;
+    final candidates = vision['models'];
+    if (candidates is! List || candidates.isEmpty) return;
+    final models = await locator.getLlmModelList();
+    for (final candidate in candidates.whereType<Map>()) {
+      final id = candidate['id'];
+      if (id is! String) continue;
+      final model = resolveModelId(models, id).model;
+      if (model == null ||
+          !(model.vision || model.inputModalities.contains('image'))) {
+        continue;
+      }
+      final cap = model.effectiveMaxOutputTokens;
+      final requested = candidate['maxOutputTokens'];
+      if (cap != null &&
+          cap > 0 &&
+          (requested is! int || requested <= 0 || requested > cap)) {
+        candidate['maxOutputTokens'] = cap;
+      }
     }
   }
 

@@ -16,7 +16,7 @@ void main() {
   setUp(() {
     upstream = _FakeHarness();
     gateway = createGatewayHandler(
-      serviceLocator: DefaultServiceLocator(),
+      serviceLocator: _Catalog(),
       kernelFuture: Future<KernelService?>.value(null),
       liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:1/api/v1'),
       enableLogging: false,
@@ -60,6 +60,55 @@ void main() {
       jsonDecode(await response.readAsString()) as Map<String, dynamic>,
     );
   }
+
+  test('external vision requests bind catalog caps and keep approvals and selection', () async {
+    final token = await register('com.test.vision');
+    for (final (type, requested, expected) in [
+      ('submit_turn', null, 16000),
+      ('edit_latest_and_resend', 99999, 16000),
+      ('submit_turn', 512, 512),
+      ('resume_run', null, null),
+    ]) {
+      await call(token, 'POST', '/v1/threads/app/commands', {
+        'type': type,
+        'commandId': 'test-$type-$requested',
+        'toolPolicy': {'approvalMode': 'ask'},
+        'llmConfigOverride': {
+          'provider': 'agentos',
+          'model': 'main',
+          'maxTokens': 24000,
+          'providerOptions': {
+            'visionAssistance': {
+              'mode': 'model',
+              'modelId': 'reader',
+              'models': [
+                {
+                  'id': 'reader',
+                  'contextWindowSize': 256000,
+                  'maxOutputTokens': ?requested,
+                },
+                {'id': 'unregistered'},
+              ],
+            },
+          },
+        },
+      });
+      final config = upstream.body!['llmConfigOverride'];
+      final vision = config['providerOptions']['visionAssistance'];
+      expect(config['maxTokens'], 24000);
+      expect(vision['modelId'], 'reader');
+      expect(vision['models'], [
+        {
+          'id': 'reader',
+          'contextWindowSize': 256000,
+          'maxOutputTokens': ?expected,
+        },
+        {'id': 'unregistered'},
+      ]);
+      expect(upstream.body!['toolPolicy']['approvalMode'], 'ask');
+      expect(jsonEncode(upstream.body).contains('fixture-credential'), isFalse);
+    }
+  });
 
   test('remote requests cannot register private app callbacks', () async {
     final token = await register('com.test.appA');
@@ -283,6 +332,33 @@ void main() {
       expect(upstream.actor, 'com.test.appA');
     },
   );
+}
+
+final class _Catalog extends DefaultServiceLocator {
+  @override
+  Future<List<LlmModelInfo>> getLlmModelList() async => [
+    LlmModelInfo(
+      id: 'reader',
+      name: 'fixture',
+      alias: 'fixture',
+      task: 'chat',
+      type: 'chat',
+      description: '',
+      parameters: '',
+      paramsB: 0,
+      quantization: '',
+      sizeGB: 0,
+      minRAMGB: 0,
+      downloadUrl: '',
+      tags: [],
+      repoId: '',
+      provider: 'openai_compatible',
+      apiKey: 'fixture-credential',
+      vision: true,
+      contextWindowSize: 256000,
+      maxOutputTokens: 16000,
+    ),
+  ];
 }
 
 final class _FakeHarness extends HarnessKitClient {

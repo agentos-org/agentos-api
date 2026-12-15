@@ -230,6 +230,7 @@ Router createGatewayRouter({
       onHarnessKitReady(harnessAgentosToken);
     }
     final harnessKitController = HarnessKitController(
+      serviceLocator: serviceLocator,
       client: harnessKitClient,
       clientRegistry: harnessKitClientRegistry,
       appKitService: appKitService,

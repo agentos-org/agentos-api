@@ -626,7 +626,7 @@ void main() {
     }
   });
 
-  test('LLM upstream 504 is logged with target context', () async {
+  test('LLM 504 log omits body and query', () async {
     final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final records = <LogRecord>[];
     late StreamSubscription<LogRecord> subscription;
@@ -643,6 +643,8 @@ void main() {
         jsonEncode(<String, dynamic>{
           'error': 'upstream timeout',
           'provider': 'mock-remote',
+          'reasoning_content': 'private-reasoning',
+          'image': 'data:image/png;base64,AAAA',
         }),
       );
       await request.response.close();
@@ -695,8 +697,15 @@ void main() {
       );
       expect(warning.message, contains('status=504'));
       expect(warning.message, contains('task=chat'));
-      expect(warning.message, contains('/v1/chat/completions?source=test'));
-      expect(warning.message, contains('upstream timeout'));
+      expect(warning.message, contains('/v1/chat/completions'));
+      for (final marker in [
+        'source=test',
+        'upstream timeout',
+        'private-reasoning',
+        'data:image',
+      ]) {
+        expect(warning.message, isNot(contains(marker)));
+      }
     } finally {
       await subscription.cancel();
       await upstream.close(force: true);
