@@ -1788,9 +1788,9 @@ when you need agents, sessions, tools, or multi-step orchestration; use
 ModelKit when you need to call a model capability directly.
 
 ModelKit exposes stable task routes and forwards requests to the matching local
-or remote model backend. Request bodies, query parameters, and most headers are
-passed through to the upstream service. The gateway only adds routing,
-model-resolution, metrics, and compatibility handling.
+or remote model backend. HTTP inference routes forward the request with the
+model-resolution and compatibility rules below. Realtime uses a WebSocket
+session bound to the registered model.
 
 ModelKit routes do not require an AgentOS bearer token. For remote models, the
 gateway resolves provider credentials from the registered model metadata or the
@@ -1808,6 +1808,7 @@ kernel default LLM configuration.
 | `POST /modelkit/chat/v1/messages` | Anthropic Messages API (see [Anthropic Messages and OpenAI Responses](#anthropic-messages-and-openai-responses)) |
 | `POST /modelkit/chat/v1/messages/count_tokens` | Anthropic token counting |
 | `POST /modelkit/chat/v1/responses` | OpenAI Responses API |
+| `GET /modelkit/realtime/v1/realtime?model=<id>` | OpenAI Realtime WebSocket for an enabled model |
 | `ALL /modelkit/embedding` | Forward to the embedding default endpoint (`/embeddings`) |
 | `ALL /modelkit/embedding/*` | Forward to a custom embedding upstream path |
 | `ALL /modelkit/asr` | Forward to the ASR default endpoint (`/audio/transcriptions`) |
@@ -1836,7 +1837,7 @@ kernel default LLM configuration.
 | `name` | `string` | Yes | Upstream model name. For remote models, the gateway may rewrite request body `model` from `id` to this value before forwarding. |
 | `alias` | `string` | Yes | Human-friendly model alias. |
 | `description` | `string` | Yes | Model description from the service locator. |
-| `task` | `string` | Yes | `chat`, `embedding`, `asr`, `tts`, `decision`, `image`, `video`, or `music`. |
+| `task` | `string` | Yes | `chat`, `realtime`, `embedding`, `asr`, `tts`, `decision`, `image`, `video`, or `music`. |
 | `modelEndpoints` | `string[]` | No | Protocol paths available for this model binding, for example `["/v1/chat/completions", "/v1/responses"]`. Call its matching ModelKit endpoint with the stable model `id`. |
 | `provider` | `string` | No | Upstream adapter for a model with a declared protocol. |
 | `input` | `string[]` | Yes | Input modalities, such as `text`, `image`, or `audio`. Multimodal decision models (such as Clef) accept `image`. |
@@ -2502,6 +2503,54 @@ Response: `200 OK`
 
 Chat models with a declared protocol, including app-registered models, return their stable model `id`. Other chat models use a display label (`alias (name)` when the two differ), falling back to real IDs when labels collide. The `aliases` array contains the name and alias. The optional `meta.n_ctx` field carries the context window size.
 
+#### OpenAI Realtime
+
+Select an enabled Realtime model from `GET /modelkit/models`. Open a WebSocket
+at `/modelkit/realtime/v1/realtime` with its stable `id` in the `model` query
+parameter. An ordinary HTTP request receives `426`. A disabled or unavailable
+model cannot open a new session.
+
+The gateway uses the saved provider, upstream URL, model name, and API key.
+Only the saved key is sent upstream. ModelKit accepts OpenAI Realtime GA
+conversation events and uses Lite OneAPI for OpenAI, compatible servers,
+Qwen Omni, GLM, and Doubao. Event and modality support varies by adapter.
+This endpoint uses WebSocket transport for conversation sessions.
+
+```js
+const url = new URL("ws://localhost:8888/modelkit/realtime/v1/realtime");
+url.searchParams.set("model", modelId);
+const socket = new WebSocket(url, "realtime");
+socket.addEventListener("message", ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === "session.created") {
+    socket.send(JSON.stringify({
+      type: "session.update",
+      session: { type: "realtime", output_modalities: ["audio"] }
+    }));
+  }
+});
+```
+
+For an external App, send the following example body to `POST /modelkit/app-models`
+with its AppKit token. Keep the App's subscription active for model discovery
+and use the returned `id` to open the WebSocket.
+
+```json
+{
+  "name": "my-voice-model",
+  "task": "realtime",
+  "modelEndpoints": ["/v1/realtime"],
+  "provider": "openai_compatible",
+  "baseUrl": "ws://127.0.0.1:9000"
+}
+```
+
+Use `adapterSettings.endpoint` to select an upstream path such as
+`/api-ws/v1/realtime`. Qwen and GLM also accept `adapterSettings.inputRate`
+with a value of `16000` or `24000`. The upstream URL accepts HTTP(S) and WS(S).
+The catalog defaults to text and audio. Doubao exposes audio input and output.
+Realtime always streams. Set audio format, VAD, and voice through session events.
+
 #### App Model Registration API
 
 Third-party applications can register their own models with ModelKit so that
@@ -2550,13 +2599,13 @@ is rejected with `400` rather than silently ignored.
 | `name` | `string` | Yes | Model display name. For remote models this is the upstream model name; ModelKit rewrites the request `model` field from the `id` to this name. Must be unique among the models registered by the same app; together with `appBundleId` it determines the `id` (see [POST /modelkit/app-models](#post-modelkitapp-models)). |
 | `alias` | `string` | No | Human-friendly model alias. |
 | `description` | `string` | No | Model description. |
-| `task` | `string` | No | Model task: `chat` (default), `asr`, `tts`, `decision`, `image`, `video`, `music`, or `embedding` (case-insensitive; `systemone` and `llm_decision` are accepted as aliases of `decision`). Any other value is rejected with `400`. |
+| `task` | `string` | No | One of `chat` (default), `realtime`, `asr`, `tts`, `decision`, `image`, `video`, `music`, or `embedding`, case-insensitive. The aliases `systemone` and `llm_decision` select `decision`. Unsupported values return `400`. |
 | `modelEndpoints` | `string[]` | Yes | Non-empty list of canonical paths for the task. The configured provider must support every path. |
 | `provider` | `string` | By protocol | Upstream adapter. Required for images, video and music. |
-| `adapterSettings` | `object` | Workflow adapters | Write-only inline configuration with `workflow` and `inputs.prompt`. |
+| `adapterSettings` | `object` | Workflow adapters | Write-only settings. Workflow adapters require `workflow` and `inputs.prompt`. See [OpenAI Realtime](#openai-realtime) for Realtime options. |
 | `input` | `string[]` | No | Input modalities (e.g. `["text"]`). Defaults per task; see [Decision models](#decision-models). |
 | `output` | `string[]` | No | Output modalities (e.g. `["text"]`). Defaults per task; see [Decision models](#decision-models). |
-| `capabilities` | `object` | No | Capability flags: `stream` (bool, default true), `tool_call` (bool, default false), `reasoning` (bool, default true). Forced to `false` for `decision`. |
+| `capabilities` | `object` | No | Boolean flags `stream`, `tool_call`, and `reasoning`. Decision forces all three off. Realtime always streams and defaults both tool calls and reasoning off. |
 | `baseUrl` | `string` | Yes | Model endpoint base URL. |
 | `apiKey` | `string` | No | API key for authenticating with the model endpoint. |
 | `contextWindowSize` | `number` | No | Context window size. |
@@ -2573,6 +2622,7 @@ The gateway accepts the legacy `endpointProtocol` property during migration. New
 | chat | `/v1/chat/completions` | `openai_compatible`, `openai`, `anthropic`, `deepseek`, `doubao`, `glm`, `hunyuan`, `kimi`, `mimo`, `minimax`, `qwen` |
 | chat | `/v1/responses` | `openai`, `deepseek`, `qwen`, `kimi`, `doubao`, `hunyuan` |
 | chat | `/v1/messages` | `anthropic`, `deepseek`, `qwen`, `glm`, `kimi`, `minimax`, `doubao`, `hunyuan` |
+| realtime | `/v1/realtime` | `openai` (default), `openai_compatible`, `qwen`, `glm`, `doubao` |
 | asr | `/v1/audio/transcriptions` | `openai` |
 | tts | `/v1/audio/speech` | `openai` |
 | decision | `/v1/systemone` | `jev` |

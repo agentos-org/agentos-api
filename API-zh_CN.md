@@ -1730,9 +1730,8 @@ ModelKit 是面向任务的模型能力网关，用于直接访问模型能力�
 session、工具调用或多步骤编排时使用 AgentKit；只需要直接调用某类模型能力时使用
 ModelKit。
 
-ModelKit 暴露稳定的任务路由，并将请求转发到对应的本地或远程模型后端。请求体、
-query 参数和大多数 headers 会透传给上游服务。网关只负责路由、模型解析、指标记录
-和兼容性处理。
+ModelKit 暴露稳定的任务路由，并将请求转发到对应的本地或远程模型后端。
+HTTP 推理请求遵循下文的模型解析和兼容规则。Realtime 用 WebSocket 建立与注册模型绑定的会话。
 
 ModelKit 路由当前不要求 AgentOS Bearer token。对于远程模型，网关会从注册的模型
 metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
@@ -1749,6 +1748,7 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `POST /modelkit/chat/v1/messages` | Anthropic Messages API（见 [Anthropic Messages 与 OpenAI Responses](#anthropic-messages-与-openai-responses)） |
 | `POST /modelkit/chat/v1/messages/count_tokens` | Anthropic token 计数 |
 | `POST /modelkit/chat/v1/responses` | OpenAI Responses API |
+| `GET /modelkit/realtime/v1/realtime?model=<id>` | 连接已启用的 OpenAI Realtime 模型 |
 | `ALL /modelkit/embedding` | 转发到 embedding 默认端点（`/embeddings`） |
 | `ALL /modelkit/embedding/*` | 转发到自定义 embedding 上游路径 |
 | `ALL /modelkit/asr` | 转发到 ASR 默认端点（`/audio/transcriptions`） |
@@ -1777,7 +1777,7 @@ metadata 或 kernel 默认 LLM 配置中解析 provider 凭证。
 | `name` | `string` | 是 | 上游模型名称。对于远程模型，网关可能会在转发前将请求体中的 `model` 从 `id` 改写为该值。 |
 | `alias` | `string` | 是 | 便于展示的人类可读模型别名。 |
 | `description` | `string` | 是 | 来自 service locator 的模型说明。 |
-| `task` | `string` | 是 | `chat`、`embedding`、`asr`、`tts`、`decision`、`image`、`video` 或 `music`。自定义模型和 App 可注册其中的媒体生成任务供调用方发现。App 沿用 `POST /modelkit/app-models`。这三个任务的默认输入均为 `text`，默认输出分别为 `image`、`video` 和 `audio`。ModelKit 按手工配置或 App 注册时声明的协议和供应商转发。 |
+| `task` | `string` | 是 | `chat`、`realtime`、`embedding`、`asr`、`tts`、`decision`、`image`、`video` 或 `music`。ModelKit 按模型注册时声明的协议和供应商转发。图像、视频和音乐生成的默认输入为 `text`，默认输出分别为 `image`、`video` 和 `audio`。 |
 | `modelEndpoints` | `string[]` | 否 | 这条模型记录可用的接口路径，例如 `["/v1/chat/completions", "/v1/responses"]`。调用对应的 ModelKit 入口时传入稳定的模型 `id`。 |
 | `provider` | `string` | 否 | 已声明协议的模型使用的上游适配器。 |
 | `input` | `string[]` | 是 | 输入模态，例如 `text`、`image` 或 `audio`。多模态决策模型（如 Clef）支持 `image`。 |
@@ -2402,6 +2402,49 @@ curl -X POST http://localhost:8888/modelkit/decision \
 
 已声明接口协议的对话模型使用稳定的模型 `id`，包括 App 注册的模型。其他对话模型使用展示标签（别名和上游名称不同时为 `alias (name)`），标签冲突时使用真实 ID。`aliases` 包含名称与别名，`meta.n_ctx` 在可用时返回上下文窗口大小。
 
+#### OpenAI Realtime
+
+在 `GET /modelkit/models` 中找到已启用的实时模型，用它的 `id` 作为
+`model` 参数，连接 `/modelkit/realtime/v1/realtime`。普通 HTTP 请求返回
+`426`。停用或不可用的模型无法建立新会话。
+
+网关使用已保存的供应商、上游地址、模型名和密钥。上游只收到已保存的模型密钥。
+网关接受 OpenAI Realtime GA 会话事件，通过 Lite OneAPI 对接 OpenAI、通用兼容服务、
+千问 Omni、智谱 GLM 和豆包。事件和模态支持随供应商而异。会话使用 WebSocket 传输。
+
+```js
+const url = new URL("ws://localhost:8888/modelkit/realtime/v1/realtime");
+url.searchParams.set("model", modelId);
+const socket = new WebSocket(url, "realtime");
+socket.addEventListener("message", ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === "session.created") {
+    socket.send(JSON.stringify({
+      type: "session.update",
+      session: { type: "realtime", output_modalities: ["audio"] }
+    }));
+  }
+});
+```
+
+外部 App 使用自己的 AppKit token，向 `POST /modelkit/app-models` 提交以下请求体。
+保持 App 的订阅连接后，使用注册返回的 `id` 建立 WebSocket。
+
+```json
+{
+  "name": "my-voice-model",
+  "task": "realtime",
+  "modelEndpoints": ["/v1/realtime"],
+  "provider": "openai_compatible",
+  "baseUrl": "ws://127.0.0.1:9000"
+}
+```
+
+上游地址支持 HTTP(S) 和 WS(S)。可用 `adapterSettings.endpoint` 指定上游路径，
+例如 `/api-ws/v1/realtime`。千问和 GLM 也接受 `adapterSettings.inputRate`，
+取值为 `16000` 或 `24000`。实时模型默认支持文本和音频，豆包使用音频输入和输出。
+流式能力固定开启。音频格式、语音活动检测和音色通过会话事件配置。
+
 #### 应用模型注册 API
 
 第三方应用可以向 ModelKit 注册自己的模型，注册后的模型将出现在统一的
@@ -2445,13 +2488,13 @@ token 用于向本地网关标识应用身份；`POST /appkit/register` 本身�
 | `name` | `string` | 是 | 模型显示名称。对远程模型而言它就是上游模型名；ModelKit 会把请求里的 `model` 字段从 `id` 改写为该名称。同一应用注册的模型之间必须唯一；它与 `appBundleId` 共同决定 `id`（见 [POST /modelkit/app-models](#post-modelkitapp-models)）。 |
 | `alias` | `string` | 否 | 便于展示的模型别名。 |
 | `description` | `string` | 否 | 模型描述。 |
-| `task` | `string` | 否 | 模型任务：`chat`（默认）、`asr`、`tts`、`decision`、`image`、`video`、`music` 或 `embedding`（大小写不敏感；`systemone`、`llm_decision` 视为 `decision` 的别名）。其他取值返回 `400`。 |
+| `task` | `string` | 否 | 可填 `chat`（默认）、`realtime`、`asr`、`tts`、`decision`、`image`、`video`、`music` 或 `embedding`，大小写不敏感。`systemone` 和 `llm_decision` 是 `decision` 的别名。其他取值返回 `400`。 |
 | `modelEndpoints` | `string[]` | 是 | 非空的标准接口路径数组。每条路径须匹配任务且受所选供应商支持。 |
 | `provider` | `string` | 按协议 | 上游适配器。图片、视频和音乐必须传供应商 ID。 |
-| `adapterSettings` | `object` | 工作流适配器必填 | 内联工作流配置，含 `workflow` 和 `inputs.prompt`，仅用于写入。 |
+| `adapterSettings` | `object` | 工作流适配器必填 | 仅用于写入。工作流适配器需要 `workflow` 和 `inputs.prompt`。实时模型的可选配置见 [OpenAI Realtime](#openai-realtime)。 |
 | `input` | `string[]` | 否 | 输入模态（例如 `["text"]`）。缺省值随 task 变化，见 [Decision 模型](#decision-模型)。 |
 | `output` | `string[]` | 否 | 输出模态（例如 `["text"]`）。缺省值随 task 变化，见 [Decision 模型](#decision-模型)。 |
-| `capabilities` | `object` | 否 | 能力标记：`stream`（bool，默认 true）、`tool_call`（bool，默认 false）、`reasoning`（bool，默认 true）。`decision` 下一律强制为 `false`。 |
+| `capabilities` | `object` | 否 | 布尔能力标记 `stream`、`tool_call` 和 `reasoning`。决策模型固定关闭三项。实时模型固定开启流式能力，工具调用和推理默认关闭。 |
 | `baseUrl` | `string` | 是 | 模型端点 base URL。 |
 | `apiKey` | `string` | 否 | 模型端点的 API 密钥。 |
 | `contextWindowSize` | `number` | 否 | 上下文窗口大小。 |
@@ -2468,6 +2511,7 @@ token 用于向本地网关标识应用身份；`POST /appkit/register` 本身�
 | chat | `/v1/chat/completions` | `openai_compatible`, `openai`, `anthropic`, `deepseek`, `doubao`, `glm`, `hunyuan`, `kimi`, `mimo`, `minimax`, `qwen` |
 | chat | `/v1/responses` | `openai`, `deepseek`, `qwen`, `kimi`, `doubao`, `hunyuan` |
 | chat | `/v1/messages` | `anthropic`, `deepseek`, `qwen`, `glm`, `kimi`, `minimax`, `doubao`, `hunyuan` |
+| realtime | `/v1/realtime` | `openai`（默认）、`openai_compatible`、`qwen`、`glm`、`doubao` |
 | asr | `/v1/audio/transcriptions` | `openai` |
 | tts | `/v1/audio/speech` | `openai` |
 | decision | `/v1/systemone` | `jev` |

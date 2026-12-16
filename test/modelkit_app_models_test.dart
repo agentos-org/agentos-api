@@ -152,12 +152,16 @@ class _RecordedRequest {
   final Map<String, dynamic> body;
 }
 
-Future<HttpServer> _serveGateway(AgentOSServiceLocator locator) {
+Future<HttpServer> _serveGateway(
+  AgentOSServiceLocator locator, {
+  AppKitService? appKit,
+}) {
   final handler = createGatewayHandler(
     serviceLocator: locator,
     kernelFuture: Future<KernelService?>.value(null),
     liteAgentSdk: LiteAgentSDK(baseUrl: 'http://127.0.0.1:9527/api/v1'),
     enableLogging: false,
+    appKitServiceOverride: appKit,
   );
   return shelf_io.serve(handler, InternetAddress.loopbackIPv4, 0);
 }
@@ -182,15 +186,21 @@ String _idOf(String bundleId, String name) =>
 void main() {
   late _FakeAppModelLocator locator;
   late HttpServer gateway;
+  late AppKitService appKit;
   late String host;
 
   setUp(() async {
     locator = _FakeAppModelLocator();
-    gateway = await _serveGateway(locator);
+    appKit = AppKitService();
+    gateway = await _serveGateway(locator, appKit: appKit);
     host = _hostOf(gateway);
   });
 
-  tearDown(() => gateway.close(force: true));
+  tearDown(() async {
+    appKit.closeSubscriptions();
+    await appKit.subscriptionCleanup;
+    await gateway.close(force: true);
+  });
 
   Future<String> registerBundle(String bundleId, {String? base}) async {
     final response = await post(
@@ -1144,6 +1154,191 @@ void main() {
       expect(upper, isNot(lower));
       expect(locator.appModels, hasLength(2));
     });
+  });
+
+  group('Realtime app models', () {
+    for (final upstreamKey in <String?>['saved-upstream-key', null]) {
+      test(
+        'routes by ID with stored credentials (${upstreamKey != null})',
+        () async {
+          final upstream = await HttpServer.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          final joined = Completer<HttpRequest>();
+          final upstreamDone = Completer<void>();
+          addTearDown(() => upstream.close(force: true));
+          upstream.listen((request) async {
+            final peer = await WebSocketTransformer.upgrade(request);
+            joined.complete(request);
+            peer.add('{"type":"session.created"}');
+            await for (final frame in peer) {
+              peer.add(frame);
+            }
+            upstreamDone.complete();
+          });
+          final token = await registerBundle(_bundleA);
+          const upstreamName = 'app/voice';
+          final id = await registerOk(token, {
+            'name': upstreamName,
+            'task': 'realtime',
+            'modelEndpoints': ['/v1/realtime'],
+            'baseUrl': 'ws://127.0.0.1:${upstream.port}/voice',
+            'adapterSettings': {'endpoint': '/v1/live'},
+            'capabilities': {'stream': false},
+            if (upstreamKey != null) 'apiKey': upstreamKey,
+          });
+          expect(locator.byId(id)!.provider, 'openai');
+          expect(locator.byId(id)!.stream, isTrue);
+          expect(locator.byId(id)!.reasoning, isFalse);
+          expect(locator.byId(id)!.inputModalities, ['text', 'audio']);
+          expect(locator.byId(id)!.outputModalities, ['text', 'audio']);
+          final catalog =
+              _decode(await get(Uri.parse('$host/modelkit/models'))) as List;
+          expect(catalog.single, containsPair('task', 'realtime'));
+          expect(
+            catalog.single,
+            containsPair('modelEndpoints', ['/v1/realtime']),
+          );
+          final chatCatalog = _asMap(
+            await get(Uri.parse('$host/modelkit/chat/v1/models')),
+          );
+          expect(chatCatalog['data'], isEmpty);
+          final chatResponse = await post(
+            Uri.parse('$host/modelkit/chat/v1/chat/completions'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({'model': id, 'messages': []}),
+          );
+          expect(chatResponse.statusCode, 400);
+
+          final url = Uri.parse('$host/modelkit/realtime/v1/realtime')
+              .replace(queryParameters: {'model': id});
+          expect((await get(url)).statusCode, 426);
+          final socket = await WebSocket.connect(
+            url
+                .replace(
+                  scheme: 'ws',
+                  queryParameters: {
+                    'model': id,
+                    'base_url': 'ws://127.0.0.1:1',
+                    'adapter': 'doubao',
+                    'endpoint': '/override',
+                  },
+                )
+                .toString(),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'X-Upstream-Api-Key': 'client-supplied-key',
+            },
+            protocols: ['realtime'],
+          );
+          final events = StreamIterator(socket);
+          addTearDown(() async {
+            await socket.close();
+            await events.cancel();
+          });
+          final handshake = await joined.future.timeout(
+            const Duration(seconds: 5),
+          );
+          expect(handshake.uri.path, '/voice/v1/live');
+          expect(handshake.uri.queryParameters, {'model': upstreamName});
+          expect(
+            handshake.headers.value('authorization'),
+            upstreamKey == null ? isNull : 'Bearer $upstreamKey',
+          );
+          expect(handshake.headers.value('x-upstream-api-key'), isNull);
+          expect(socket.protocol, 'realtime');
+          expect(await events.moveNext(), isTrue);
+          expect(events.current, '{"type":"session.created"}');
+          const event = '{"type":"input_audio_buffer.append","audio":"AA=="}';
+          socket.add(event);
+          expect(await events.moveNext(), isTrue);
+          expect(events.current, event);
+
+          expect((await toggle(token, id)).statusCode, 200);
+          await expectLater(
+            WebSocket.connect(url.replace(scheme: 'ws').toString()),
+            throwsA(
+              isA<WebSocketException>().having(
+                (err) => err.httpStatusCode,
+                'httpStatusCode',
+                404,
+              ),
+            ),
+          );
+          appKit.closeSubscriptions();
+          expect(await events.moveNext(), isFalse);
+          await upstreamDone.future.timeout(const Duration(seconds: 5));
+        },
+      );
+    }
+
+    test(
+      'validates app settings and resolves the Doubao model alias',
+      () async {
+        final token = await registerBundle(_bundleA);
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        final handshake = Completer<(HttpRequest, Map<String, dynamic>)>();
+        upstream.listen((request) async {
+          final peer = await WebSocketTransformer.upgrade(request);
+          peer.listen((frame) {
+            if (!handshake.isCompleted) {
+              handshake.complete((
+                request,
+                jsonDecode(frame as String) as Map<String, dynamic>,
+              ));
+            }
+          });
+        });
+        final body = {
+          'name': 'doubao-seed-realtime-1.0',
+          'task': 'realtime',
+          'provider': 'doubao',
+          'modelEndpoints': ['/v1/realtime'],
+          'baseUrl': _hostOf(upstream),
+          'apiKey': 'doubao-key',
+        };
+        for (final invalid in [
+          {
+            'modelEndpoints': ['/v1/chat/completions'],
+          },
+          {'provider': 'anthropic'},
+          {
+            'adapterSettings': {'endpoint': '//other.example/socket'},
+          },
+          {
+            'adapterSettings': {'baseUrl': 'https://other.example'},
+          },
+          {
+            'adapterSettings': {'inputRate': 24000},
+          },
+        ]) {
+          expect(
+            (await register(token, {...body, ...invalid})).statusCode,
+            400,
+          );
+        }
+        final id = await registerOk(token, body);
+        expect(locator.byId(id)!.inputModalities, ['audio']);
+        expect(locator.byId(id)!.outputModalities, ['audio']);
+        final socket = await WebSocket.connect(
+          Uri.parse('$host/modelkit/realtime/v1/realtime')
+              .replace(scheme: 'ws', queryParameters: {'model': id})
+              .toString(),
+        );
+        addTearDown(socket.close);
+        socket.listen((_) {});
+        final (request, event) = await handshake.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(request.uri.path, '/api/v3/realtime');
+        expect(request.headers.value('x-api-key'), 'doubao-key');
+        expect(request.headers.value('authorization'), isNull);
+        expect(event['type'], 'session.create');
+        expect(event['session']['model'], '1.3.0.0');
+      },
+    );
   });
 
   group('接入 ModelKit', () {

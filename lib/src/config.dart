@@ -62,6 +62,9 @@ class ApiConfig {
   /// via the model's `capabilities.vision` flag rather than a separate route.
   static const String modelChatPath = '$modelkitPath/chat';
 
+  /// Realtime task path for OpenAI Realtime WebSocket sessions.
+  static const String modelRealtimePath = '$modelkitPath/realtime';
+
   /// Embedding task path.
   static const String modelEmbeddingPath = '$modelkitPath/embedding';
 

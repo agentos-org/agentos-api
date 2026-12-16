@@ -1210,7 +1210,7 @@ class AgentKitController {
       requestLogger.warning('AgentKit model resolution: $warning');
     }
     final matched = resolution.model;
-    if (matched == null || matched.isMediaGeneration) {
+    if (matched == null || matched.isMediaGeneration || matched.isRealtime) {
       return null;
     }
 

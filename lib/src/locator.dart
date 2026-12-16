@@ -182,6 +182,7 @@ bool _isChatTask(String? task, String type) {
         'asr',
         'tts',
         'decision',
+        'realtime',
       }.contains(taskName)) {
     return taskName == 'chat';
   }
@@ -392,6 +393,8 @@ class LlmModelInfo {
 
   bool get isMediaGeneration =>
       task == 'image' || task == 'video' || task == 'music';
+
+  bool get isRealtime => (task ?? type) == 'realtime';
 
   /// Source classification of a model (mutually exclusive), derived from the existing boolean fields in a fixed priority:
   ///

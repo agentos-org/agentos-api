@@ -11,6 +11,7 @@ import '../../services/modelkit/app_model_id.dart';
 import '../../services/modelkit/model_client.dart';
 import '../../services/modelkit/custom_model_endpoint.dart';
 import '../../services/modelkit/registered_media_relay.dart';
+import '../../services/modelkit/registered_realtime_relay.dart';
 import '../../services/modelkit/agent_responses_transport.dart';
 import '../../services/modelkit/model_list_guard.dart';
 import '../../services/modelkit/model_protocol.dart';
@@ -29,8 +30,8 @@ class _AppModelRequestException implements Exception {
 
 /// ModelKit Controller
 ///
-/// Task-oriented gateway controller. Exposes one route per [ModelTask]:
-/// `/chat`, `/embedding`, `/asr`, `/tts`, `/decision`. Vision-language models live
+/// Task-oriented gateway controller, including HTTP inference and Realtime.
+/// Vision-language models live
 /// behind `/chat` and are identified by `capabilities.vision = true` on the
 /// resolved model.
 class ModelKitController {
@@ -53,10 +54,13 @@ class ModelKitController {
       _client.serviceLocator,
       Directory(modelJobDirectory ?? '.data/modelkit'),
     );
+    _realtime = RegisteredRealtimeRelay(_client.serviceLocator);
     appKitService?.addSubscriptionCleanup(_media.close);
+    appKitService?.addSubscriptionCleanup(_realtime.close);
   }
 
   late final RegisteredMediaRelay _media;
+  late final RegisteredRealtimeRelay _realtime;
 
   final ModelClient _client;
   final AppKitService? _appKitService;
@@ -92,6 +96,8 @@ class ModelKitController {
     router.delete('/app-models/<id>', _unregisterAppModel);
     router.post('/app-models/<id>/toggle', _toggleAppModel);
 
+    final realtime = CustomModelEndpoint.realtime;
+    router.all('/${realtime.task}${realtime.path}', _realtime.handle);
     for (final endpoint in CustomModelEndpoint.values.where((e) => e.isMedia)) {
       router.all(endpoint.path, _media.handle);
       router.all('${endpoint.path}/<tail|.*>', _media.handle);
@@ -135,6 +141,7 @@ class ModelKitController {
       ModelTask.asr => CustomModelEndpoint.transcriptions,
       ModelTask.tts => CustomModelEndpoint.speech,
       ModelTask.decision => CustomModelEndpoint.systemone,
+      ModelTask.realtime => CustomModelEndpoint.realtime,
       ModelTask.image || ModelTask.video || ModelTask.music => null,
     };
     return endpoint == null ? const [] : [endpoint.path];
@@ -321,6 +328,8 @@ class ModelKitController {
     switch (task) {
       case ModelTask.chat:
         return vision ? const ['text', 'image'] : const ['text'];
+      case ModelTask.realtime:
+        return ['text', 'audio', if (vision) 'image'];
       case ModelTask.embedding:
       case ModelTask.image:
       case ModelTask.video:
@@ -337,6 +346,8 @@ class ModelKitController {
 
   static List<String> _defaultOutputs(ModelTask task) {
     switch (task) {
+      case ModelTask.realtime:
+        return const ['text', 'audio'];
       case ModelTask.chat:
         return const ['text'];
       case ModelTask.embedding:
@@ -357,6 +368,9 @@ class ModelKitController {
   }
 
   Future<bool> _isModelAvailable(LlmModelInfo model) async {
+    if (_resolveTask(model) == ModelTask.realtime) {
+      return RegisteredRealtimeRelay.acceptsModel(model);
+    }
     if (model.isAppModel && !model.hasDeclaredEndpoint) return false;
     if (model.isRemote) return true;
     final task = _inferTaskFromModelType(model.type);
@@ -399,6 +413,8 @@ class ModelKitController {
         return ModelTask.video;
       case 'music':
         return ModelTask.music;
+      case 'realtime':
+        return ModelTask.realtime;
     }
     if (normalized.contains('embedding')) return ModelTask.embedding;
     if (normalized.contains('speech') || normalized.contains('tts')) {
@@ -599,14 +615,17 @@ class ModelKitController {
           body['task'],
           fallback: ModelTask.chat,
         );
+        final route = _appRoute(body, task);
         final capabilities = _capabilitiesField(body);
         final inputs = _normalizeInputModalities(
           task,
           _optionalModalities(body, 'input') ?? const <String>[],
+          provider: route.vendor,
         );
         final outputs = _normalizeOutputModalities(
           task,
           _optionalModalities(body, 'output') ?? const <String>[],
+          provider: route.vendor,
         );
         final caps = _normalizeCapabilities(
           task,
@@ -616,7 +635,6 @@ class ModelKitController {
         );
 
         final appName = _optionalString(body, 'appName');
-        final route = _appRoute(body, task);
         final record = AppModelData(
           id: id,
           name: name,
@@ -691,17 +709,24 @@ class ModelKitController {
           fallback: existingTask,
         );
         final taskChanged = task != existingTask;
+        final route = _appRoute(body, task, existing: existing);
+        final resetModalities =
+            taskChanged ||
+            (task == ModelTask.realtime &&
+                (existing.provider == 'doubao') != (route.vendor == 'doubao'));
 
         final capabilities = _capabilitiesField(body);
         final inputs = _normalizeInputModalities(
           task,
           _optionalModalities(body, 'input') ??
-              (taskChanged ? const <String>[] : existing.inputModalities),
+              (resetModalities ? const <String>[] : existing.inputModalities),
+          provider: route.vendor,
         );
         final outputs = _normalizeOutputModalities(
           task,
           _optionalModalities(body, 'output') ??
-              (taskChanged ? const <String>[] : existing.outputModalities),
+              (resetModalities ? const <String>[] : existing.outputModalities),
+          provider: route.vendor,
         );
         final caps = _normalizeCapabilities(
           task,
@@ -731,7 +756,6 @@ class ModelKitController {
         // Reuse credentials only for the same upstream provider and origin.
         final newKey = _optionalString(body, 'apiKey') ?? '';
 
-        final route = _appRoute(body, task, existing: existing);
         final oldBase = Uri.tryParse(existing.baseUrl ?? '');
         final newBase = Uri.parse(route.baseUrl);
         final keepKey =
@@ -1081,16 +1105,23 @@ class ModelKitController {
         ? CustomModelEndpoint.chat
         : endpoints.first;
     final baseUrl = _optionalString(body, 'baseUrl') ?? existing?.baseUrl ?? '';
-    if (!CustomModelEndpoint.validBaseUrl(baseUrl)) {
-      throw const _AppModelRequestException(
+    final isRealtime = primary == CustomModelEndpoint.realtime;
+    if (!CustomModelEndpoint.validBaseUrl(
+      baseUrl,
+      allowWebSocket: isRealtime,
+    )) {
+      throw _AppModelRequestException(
         400,
-        'A valid HTTP(S) baseUrl is required',
+        isRealtime
+            ? 'A valid HTTP(S) or WS(S) baseUrl is required'
+            : 'A valid HTTP(S) baseUrl is required',
       );
     }
     final defaultVendor = switch (primary) {
       CustomModelEndpoint.chat => 'openai_compatible',
       CustomModelEndpoint.responses => 'openai',
       CustomModelEndpoint.messages => 'anthropic',
+      CustomModelEndpoint.realtime => 'openai',
       _ => primary.vendors.isEmpty ? primary.fixedVendor : '',
     };
     final existingVendor = existing?.provider;
@@ -1109,7 +1140,22 @@ class ModelKitController {
     }
     final supplied = body['adapterSettings'];
     String? settings;
-    if (CustomModelEndpoint.needsWorkflow(vendor)) {
+    if (isRealtime) {
+      if (!body.containsKey('adapterSettings') &&
+          existing?.task == task.name &&
+          existing?.provider == vendor) {
+        settings = existing?.adapterSettings;
+      } else if (supplied != null) {
+        if (!CustomModelEndpoint.validRealtimeSettings(supplied, vendor)) {
+          throw const _AppModelRequestException(
+            400,
+            'Invalid Realtime adapterSettings. Use an absolute endpoint path '
+            'and, for Qwen or GLM, inputRate 16000 or 24000.',
+          );
+        }
+        if ((supplied as Map).isNotEmpty) settings = jsonEncode(supplied);
+      }
+    } else if (CustomModelEndpoint.needsWorkflow(vendor)) {
       if (!body.containsKey('adapterSettings') &&
           existing != null &&
           existing.provider == vendor &&
@@ -1173,8 +1219,9 @@ class ModelKitController {
   ///   and use [_defaultInputs] when empty.
   static List<String> _normalizeInputModalities(
     ModelTask task,
-    List<String> requested,
-  ) {
+    List<String> requested, {
+    required String provider,
+  }) {
     if (task == ModelTask.decision) {
       final allowed = requested
           .where((m) => m == 'text' || m == 'image')
@@ -1182,7 +1229,15 @@ class ModelKitController {
       if (allowed.isEmpty) return const ['text'];
       return ['text', if (allowed.contains('image')) 'image'];
     }
-    final kept = requested.where((m) => m != 'decisions').toList();
+    if (task == ModelTask.realtime && provider == 'doubao')
+      return const ['audio'];
+    final kept = requested
+        .where(
+          (m) => task == ModelTask.realtime
+              ? const ['text', 'audio', 'image'].contains(m)
+              : m != 'decisions',
+        )
+        .toList();
     return kept.isEmpty ? _defaultInputs(task) : kept;
   }
 
@@ -1190,10 +1245,19 @@ class ModelKitController {
   /// drop `decisions`, and use [_defaultOutputs] when empty.
   static List<String> _normalizeOutputModalities(
     ModelTask task,
-    List<String> requested,
-  ) {
+    List<String> requested, {
+    required String provider,
+  }) {
     if (task == ModelTask.decision) return _defaultOutputs(task);
-    final kept = requested.where((m) => m != 'decisions').toList();
+    if (task == ModelTask.realtime && provider == 'doubao')
+      return const ['audio'];
+    final kept = requested
+        .where(
+          (m) => task == ModelTask.realtime
+              ? const ['text', 'audio'].contains(m)
+              : m != 'decisions',
+        )
+        .toList();
     return kept.isEmpty ? _defaultOutputs(task) : kept;
   }
 
@@ -1210,6 +1274,13 @@ class ModelKitController {
   }) {
     if (task == ModelTask.decision) {
       return (stream: false, toolCall: false, reasoning: false);
+    }
+    if (task == ModelTask.realtime) {
+      return (
+        stream: true,
+        toolCall: toolCall ?? false,
+        reasoning: reasoning ?? false,
+      );
     }
     return (
       stream: stream ?? !task.isMediaGeneration,

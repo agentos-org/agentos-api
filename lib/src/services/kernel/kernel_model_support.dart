@@ -16,6 +16,7 @@ const Set<String> _nonTextInferenceModelDenylist = {
   'audio_text_to_text',
   'audiotexttotext',
   'asr',
+  'realtime',
 };
 
 List<kernel.KernelLlmModel> buildKernelLlmModels(

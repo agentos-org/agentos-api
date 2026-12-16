@@ -7,12 +7,14 @@ environment:
   sdk: ">=3.13.0 <4.0.0"
 
 dependencies:
-  lite_oneapi: ^0.4.4
-  liteagent_core: ^3.1.1
+  lite_oneapi: ^0.6.0
+  liteagent_core: ^3.1.2
   mime: ^2.0.0
   http: ^1.6.0
   shelf: ^1.4.2
   shelf_router: ^1.1.2
+  shelf_web_socket: ^3.0.0
+  web_socket_channel: ^3.0.3
   json_annotation: ^4.9.0
   crypto: ^3.0.6
   hive: ^2.2.3
@@ -23,7 +25,7 @@ dependencies:
   liteagent_sdk_dart: ^0.4.1
   opentool_dart: ^3.0.0
   opentool_daemon: ^0.5.3
-  agentos_kernel: ^0.3.0
+  agentos_kernel: ^0.3.1
 
 dev_dependencies:
   lints: ^6.0.0

@@ -639,7 +639,7 @@ class CronKitController {
       requestLogger.warning('CronKit model resolution: $warning');
     }
     final matched = resolution.model;
-    if (matched == null || matched.isMediaGeneration) {
+    if (matched == null || matched.isMediaGeneration || matched.isRealtime) {
       return null;
     }
     final endpoint = matched.agentEndpoint;

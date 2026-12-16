@@ -63,6 +63,9 @@ enum ModelTask {
 
   /// Music generation.
   music,
+
+  /// OpenAI Realtime WebSocket sessions.
+  realtime,
 }
 
 /// Convenience helpers on [ModelTask].
@@ -88,6 +91,7 @@ extension ModelTaskX on ModelTask {
       case ModelTask.image:
       case ModelTask.video:
       case ModelTask.music:
+      case ModelTask.realtime:
         throw UnsupportedError('$name has no ModelKit service');
     }
   }
@@ -111,6 +115,7 @@ extension ModelTaskX on ModelTask {
       case ModelTask.image:
       case ModelTask.video:
       case ModelTask.music:
+      case ModelTask.realtime:
         throw UnsupportedError('$name has no ModelKit inference endpoint');
     }
   }
@@ -120,6 +125,8 @@ extension ModelTaskX on ModelTask {
     switch (this) {
       case ModelTask.chat:
         return 'Chat';
+      case ModelTask.realtime:
+        return 'Realtime';
       case ModelTask.embedding:
         return 'Embedding';
       case ModelTask.asr:
@@ -173,7 +180,7 @@ class ModelClient {
     List<int>? body,
     bool streamResponse = false,
   }) async {
-    if (task.isMediaGeneration) {
+    if (task.isMediaGeneration || task == ModelTask.realtime) {
       throw UnsupportedError(
         '${task.wireName} has no ModelKit inference endpoint',
       );
@@ -282,7 +289,8 @@ class ModelClient {
         );
       }
     }
-    if (resolvedModel?.isMediaGeneration == true) {
+    if (resolvedModel != null &&
+        (resolvedModel.isMediaGeneration || resolvedModel.isRealtime)) {
       return _gatewayErrorResponse(
         task: task,
         protocol: protocol,
@@ -737,11 +745,13 @@ class ModelClient {
     var resolution = resolveModelIdentifier(models, identifier);
     final matched = resolution.model;
     if (matched != null &&
-        matched.isMediaGeneration &&
+        (matched.isMediaGeneration || matched.isRealtime) &&
         matched.id != identifier) {
-      // Keep inference models addressable when a media registration reuses their name.
+      // Keep HTTP inference models addressable when another task reuses a name.
       final inferenceMatch = resolveModelIdentifier(
-        models.where((model) => !model.isMediaGeneration).toList(),
+        models
+            .where((model) => !model.isMediaGeneration && !model.isRealtime)
+            .toList(),
         identifier,
       );
       if (inferenceMatch.found) resolution = inferenceMatch;
