@@ -1516,7 +1516,7 @@ Response: `200 OK`
 ```json
 {
   "name": "AgentOS API Gateway",
-  "version": "1.0.0",
+  "version": "0.5.0",
   "description": "Unified API gateway for all local AI services",
   "baseUrl": "http://localhost:8888",
   "endpoints": {
@@ -1546,7 +1546,7 @@ Response: `200 OK`
 Response: `200 OK`
 
 ```json
-{"version":"1.0.0"}
+{"version":"0.5.0"}
 ```
 
 ### GET /ready

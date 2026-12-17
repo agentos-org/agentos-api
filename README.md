@@ -58,7 +58,7 @@ AGENTOS_BASEURL=http://127.0.0.1:8888
 And then from a second terminal:
 ```
 $ curl http://127.0.0.1:8888/version
-{"version":"1.0.0"}
+{"version":"0.5.0"}
 ```
 
 To override the defaults explicitly:
@@ -83,7 +83,7 @@ AGENTOS_BASEURL=http://127.0.0.1:8888
 And then from a second terminal:
 ```
 $ curl http://0.0.0.0:8888/version
-{"version":"1.0.0"}
+{"version":"0.5.0"}
 ```
 
 You should see the logging printed in the first terminal:
@@ -97,7 +97,7 @@ You should see the logging printed in the first terminal:
 System endpoints provide gateway information.
 
 - `GET /` returns gateway information including all available endpoints.
-- `GET /version` returns the package version: `{"version": "1.0.0"}`.
+- `GET /version` returns the package version: `{"version": "0.5.0"}`.
 
 ## AgentKit API
 

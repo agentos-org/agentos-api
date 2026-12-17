@@ -1,10 +1,15 @@
-## Unreleased
+## 0.5.0
 
 - **Breaking:** Remove RagKit (`/ragkit/*`), the `ApiConfig.ragkitPath` and `ApiConfig.serviceEmbeddings` constants,
   `KernelBootstrapResult.syncEmbeddingsFromServiceLocator` and the `embeddings*` / `requireEmbeddings` parameters of the
   kernel bootstrap helpers. `GET /ready` no longer reports `embeddingsReady`.
-- Require `agentos_kernel` 0.3.0. Embedding models stay available through `/modelkit/embedding/*`, app model
-  registration (`task=embedding`), platform models and custom remote models.
+- **Breaking:** DiscoveryKit and TransferKit remove app registration and incoming transfer policy and history APIs.
+  Nearby device queries and file sending remain available.
+- **Breaking:** App-owned OpenTool servers now register over loopback HTTP via `POST /appkit/opentool/register`.
+  The AppKit subscription channel no longer relays OpenTool calls.
+- Require `agentos_kernel` 0.3.1 or later in the 0.3 series. Embedding models
+  stay available through `/modelkit/embedding/*`, app model registration
+  (`task=embedding`), platform models and custom remote models.
 - `GET /modelkit/models` entries of system models (`source` = `platform`) now carry the billing fields of the AgentOS
   server's model list, with the same names and values: `billingType` (`free`, `in plan`, `pay as you go` or
   `benefit card`), `cardName` (the benefit card, only for `benefit card`; it is the only identifier of a card) and
@@ -31,6 +36,9 @@
   Gateway generated errors and stream metrics follow the requested protocol.
 - CORS now allows the `x-api-key`, `anthropic-version` and `anthropic-beta`
   request headers.
+- ModelKit routes registered models using their declared `modelEndpoints` and
+  saved provider settings. Registered Realtime models use WebSocket sessions at
+  `/modelkit/realtime/v1/realtime`.
 
 ## 0.4.0
 

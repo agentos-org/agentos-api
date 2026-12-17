@@ -1,6 +1,6 @@
 name: agentos_api
 description: AgentOS API gateway for AgentKit, CronKit, ToolKit, AppKit, and ModelKit.
-version: 0.4.0
+version: 0.5.0
 repository: https://github.com/agentos-org/agentos-api
 
 environment:

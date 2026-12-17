@@ -49,7 +49,7 @@ AGENTOS_BASEURL=http://127.0.0.1:8888
 另开一个终端：
 ```
 $ curl http://127.0.0.1:8888/version
-{"version":"1.0.0"}
+{"version":"0.5.0"}
 ```
 
 显式覆盖默认值：
@@ -71,7 +71,7 @@ AGENTOS_BASEURL=http://127.0.0.1:8888
 另开一个终端：
 ```
 $ curl http://0.0.0.0:8888/version
-{"version":"1.0.0"}
+{"version":"0.5.0"}
 ```
 
 你会在第一个终端看到日志：
@@ -85,7 +85,7 @@ $ curl http://0.0.0.0:8888/version
 系统端点提供网关信息。
 
 - `GET /` 返回网关信息，包含所有可用端点。
-- `GET /version` 返回版本号：`{"version": "1.0.0"}`。
+- `GET /version` 返回版本号：`{"version": "0.5.0"}`。
 
 ## AgentKit API
 

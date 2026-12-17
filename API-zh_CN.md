@@ -1466,7 +1466,7 @@ keep-alive 注释。
 ```json
 {
   "name": "AgentOS API Gateway",
-  "version": "1.0.0",
+  "version": "0.5.0",
   "description": "统一 API 网关，提供所有本地 AI 服务的统一访问入口",
   "baseUrl": "http://localhost:8888",
   "endpoints": {
@@ -1496,7 +1496,7 @@ keep-alive 注释。
 响应：`200 OK`
 
 ```json
-{"version":"1.0.0"}
+{"version":"0.5.0"}
 ```
 
 ### GET /ready
